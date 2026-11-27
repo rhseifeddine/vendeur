@@ -4,9 +4,11 @@ package.name = magpro
 package.domain = org.magpro
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas,json,ttf
-version = 7.10.0
+version = 8.1.0
 requirements = python3,kivy,kivymd==1.2.0,requests,urllib3,openssl,pillow,arabic-reshaper,python-bidi==0.4.2,six,future,certifi,chardet,idna,pyzbar,libzbar,android,jnius,plyer
 icon.filename = apk_icon.png
+presplash.filename = %(source.dir)s/apk_presplash.png
+android.presplash_color = #FFFFFF
 orientation = portrait
 fullscreen = 0
 android.permissions = INTERNET, ACCESS_NETWORK_STATE, WRITE_EXTERNAL_STORAGE, READ_EXTERNAL_STORAGE, BLUETOOTH, BLUETOOTH_ADMIN, BLUETOOTH_CONNECT, BLUETOOTH_SCAN, ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION, CAMERA, WAKE_LOCK, FOREGROUND_SERVICE, FOREGROUND_SERVICE_LOCATION
