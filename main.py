@@ -2774,6 +2774,11 @@ class StockApp(MDApp):
         self.gps_store = load_safe_store(self.data_dir, 'gps_logs.json')
         self.cleanup_old_gps_logs()
 
+        if not self.store.exists('printer_config'):
+            self.store.put('printer_config', name='', mac='', auto=True, auto_server=False)
+        if not self.store.exists('gps_config'):
+            self.store.put('gps_config', enabled=True)
+
         if self.store.exists('print_header'):
             self.allow_negative_stock = bool(self.store.get('print_header').get('allow_negative_stock', False))
 
@@ -2846,6 +2851,7 @@ class StockApp(MDApp):
                 self.tone_gen = ToneGenerator(3, 100)
             except Exception:
                 self.tone_gen = None
+            Clock.schedule_once(lambda dt: self.start_gps_service(ask_permission=False), 0.8)
         keep_on = True
         if self.store.exists('screen_config'):
             keep_on = self.store.get('screen_config').get('keep_on', True)
@@ -2922,7 +2928,12 @@ class StockApp(MDApp):
 
     def on_resume(self):
         if platform == 'android':
+            keep_on = True
+            if self.store and self.store.exists('screen_config'):
+                keep_on = self.store.get('screen_config').get('keep_on', True)
+            self.set_screen_keep_alive(keep_on)
             self.start_gps_service()
+            self.sync_gps_data()
         return True
 
     def on_stop(self):
@@ -4434,6 +4445,8 @@ class StockApp(MDApp):
                     self.update_dashboard_layout()
                     self.update_location_display()
                     self.check_and_load_stats()
+                    if platform == 'android':
+                        Clock.schedule_once(lambda dt: self.start_gps_service(), 1)
                     return
                 self.show_login_error_dialog('Aucune donnée locale enregistrée pour le mode hors ligne.')
                 return
@@ -4844,7 +4857,7 @@ class StockApp(MDApp):
             )
             content.add_widget(store_card)
 
-        printer_conf = self.store.get('printer_config') if self.store.exists('printer_config') else {'name': 'Non configurée', 'mac': '', 'auto': False, 'auto_server': False}
+        printer_conf = self.store.get('printer_config') if self.store.exists('printer_config') else {'name': 'Non configurée', 'mac': '', 'auto': True, 'auto_server': False}
         p_name = printer_conf.get('name') or 'Non configurée'
         printer_card = _make_section_card()
         _add_card_header(printer_card, 'printer', 'IMPRIMANTE (BLUETOOTH / SERVEUR)')
@@ -4867,14 +4880,14 @@ class StockApp(MDApp):
             self.clear_printer_selection,
             title_col=(0.82, 0.14, 0.14, 1),
         )
-        _add_checkbox_row(printer_card, 'Impression auto (Bluetooth 80 mm)', printer_conf.get('auto', False), self.toggle_auto_print_setting)
+        _add_checkbox_row(printer_card, 'Impression auto (Bluetooth 80 mm)', printer_conf.get('auto', True), self.toggle_auto_print_setting)
         printer_card.add_widget(MDSeparator(height=dp(1), color=(0.9, 0.91, 0.94, 1)))
         _add_checkbox_row(printer_card, 'Impression auto depuis le serveur (PC)', printer_conf.get('auto_server', False), self.toggle_auto_server_print_setting)
         content.add_widget(printer_card)
 
         gps_card = _make_section_card()
         _add_card_header(gps_card, 'crosshairs-gps', 'LOCALISATION (GPS) & AFFICHAGE')
-        gps_enabled = self.store.get('gps_config').get('enabled', False) if self.store.exists('gps_config') else False
+        gps_enabled = self.store.get('gps_config').get('enabled', True) if self.store.exists('gps_config') else True
         screen_keep_on = self.store.get('screen_config').get('keep_on', True) if self.store.exists('screen_config') else True
         _add_checkbox_row(gps_card, 'Activer le suivi GPS en arrière-plan', gps_enabled, self.toggle_gps_setting)
         gps_card.add_widget(MDSeparator(height=dp(1), color=(0.9, 0.91, 0.94, 1)))
@@ -4925,7 +4938,7 @@ class StockApp(MDApp):
 
     def toggle_auto_server_print_setting(self, instance, value: bool):
         conf = self.store.get('printer_config') if self.store.exists('printer_config') else {}
-        self.store.put('printer_config', name=conf.get('name', ''), mac=conf.get('mac', ''), auto=conf.get('auto', False), auto_server=value)
+        self.store.put('printer_config', name=conf.get('name', ''), mac=conf.get('mac', ''), auto=conf.get('auto', True), auto_server=value)
 
     def toggle_gps_setting(self, instance, value: bool):
         self.store.put('gps_config', enabled=value)
@@ -15484,11 +15497,13 @@ class StockApp(MDApp):
             raw_data = getattr(b, 'data', None)
             if not raw_data:
                 continue
+            fmt_str = str(getattr(b, 'type', '') or '').lower()
+            is_qr = 'qr' in fmt_str
             rect = getattr(b, 'rect', None)
             if rect and rect.width > 0 and rect.height > 0:
                 if rect.width < 20 or rect.height < 10:
                     continue
-                if is_roi and surf_w > 0 and surf_h > 0:
+                if is_roi and not is_qr and surf_w > 0 and surf_h > 0:
                     if rect.left < 4 or rect.top < 4 or (rect.left + rect.width) > (surf_w - 4) or (rect.top + rect.height) > (surf_h - 4):
                         continue
                 bx = rect.left + rect.width / 2.0
@@ -15518,6 +15533,34 @@ class StockApp(MDApp):
             symbols = self._get_retail_zbar_symbols()
             bcs = zbar_decode(target_img, symbols=symbols) if symbols else zbar_decode(target_img)
             picked = self._pick_best_detected_code(bcs, is_roi, target_img.size[0], target_img.size[1])
+            if not picked and session_id == getattr(self, '_scanner_session_id', 0):
+                try:
+                    from pyzbar.pyzbar import ZBarSymbol
+                    qr_syms = [ZBarSymbol.QRCODE] if hasattr(ZBarSymbol, 'QRCODE') else symbols
+                except Exception:
+                    qr_syms = symbols
+                flipped_img = target_img.transpose(Image.FLIP_LEFT_RIGHT)
+                qr_candidates = [flipped_img]
+                try:
+                    from PIL import ImageOps
+                    tick = getattr(self, '_frame_scan_tick', 0)
+                    if tick % 2 == 0:
+                        qr_candidates.append(ImageOps.autocontrast(target_img, cutoff=2))
+                    else:
+                        qr_candidates.append(ImageOps.autocontrast(flipped_img, cutoff=2))
+                    if tick % 4 == 2:
+                        qr_candidates.append(ImageOps.invert(target_img))
+                    elif tick % 4 == 3:
+                        qr_candidates.append(ImageOps.invert(flipped_img))
+                except Exception:
+                    pass
+                for cand in qr_candidates:
+                    if session_id != getattr(self, '_scanner_session_id', 0):
+                        return
+                    qr_bcs = zbar_decode(cand, symbols=qr_syms) if qr_syms else zbar_decode(cand)
+                    picked = self._pick_best_detected_code(qr_bcs, False, cand.size[0], cand.size[1])
+                    if picked:
+                        break
             if picked and session_id == getattr(self, '_scanner_session_id', 0):
                 code_str, fmt_str = picked
                 Clock.schedule_once(lambda dt, c=code_str, f=fmt_str, sid=session_id: self._on_barcode_detected(c, f, sid), 0)
@@ -15527,11 +15570,13 @@ class StockApp(MDApp):
             self.is_detecting_frame = False
 
     def _evaluate_retail_code(self, code: str, format_str: str) -> dict:
-        if not code or len(code) < 2 or len(code) > 64:
+        if not code:
             return {'valid': False, 'checksum_ok': False, 'is_qr': False, 'is_weak_1d': False}
         fmt = str(format_str or '').lower()
         if 'qr' in fmt:
-            return {'valid': True, 'checksum_ok': True, 'is_qr': True, 'is_weak_1d': False}
+            return {'valid': 1 <= len(code) <= 1024, 'checksum_ok': True, 'is_qr': True, 'is_weak_1d': False}
+        if len(code) < 2 or len(code) > 64:
+            return {'valid': False, 'checksum_ok': False, 'is_qr': False, 'is_weak_1d': False}
         if fmt in ('upce', 'upc_e', 'upc-e'):
             return {'valid': code.isdigit() and len(code) in (6, 8), 'checksum_ok': False, 'is_qr': False, 'is_weak_1d': False}
 
@@ -15991,7 +16036,7 @@ class StockApp(MDApp):
 
     def select_printer(self, name: str, mac: str):
         conf = self.store.get('printer_config') if self.store.exists('printer_config') else {}
-        self.store.put('printer_config', name=name, mac=mac, auto=conf.get('auto', False), auto_server=conf.get('auto_server', False))
+        self.store.put('printer_config', name=name, mac=mac, auto=conf.get('auto', True), auto_server=conf.get('auto_server', False))
         if getattr(self, 'bt_dialog', None):
             self.bt_dialog.dismiss()
         if getattr(self, '_selecting_printer_from_alert', False):
@@ -16284,7 +16329,7 @@ class StockApp(MDApp):
             draw.line([(margin + 100, y), (paper_width - margin - 100, y)], fill=(0, 0, 0), width=1)
             y += 15
             y = _draw_line('Merci de votre fidélité !', y, font_med, 'center')
-            return image.crop((0, 0, paper_width, y + 40))
+            return image.crop((0, 0, paper_width, y + 25))
 
         is_invoice = doc_type in (DOC_FC, DOC_FF, DOC_FP)
         calc_ht = Decimal('0.00')
@@ -16348,7 +16393,7 @@ class StockApp(MDApp):
         draw.line([(margin + 100, y), (paper_width - margin - 100, y)], fill=(0, 0, 0), width=1)
         y += 15
         y = _draw_line('Merci de votre fidélité !', y, font_med, 'center')
-        return image.crop((0, 0, paper_width, y + 35))
+        return image.crop((0, 0, paper_width, y + 25))
 
     @staticmethod
     def get_image_raster_data(image: Image.Image) -> list:
@@ -16370,32 +16415,92 @@ class StockApp(MDApp):
             chunks.append(cmd + bytearray(b ^ 255 for b in band.tobytes()))
         return chunks
 
-    def start_gps_service(self):
+    def start_gps_service(self, ask_permission: bool = True):
         if platform != 'android' or NativeLocationListener is None:
             return
-        gps_enabled = self.store.get('gps_config').get('enabled', False) if self.store.exists('gps_config') else False
+        gps_enabled = self.store.get('gps_config').get('enabled', True) if self.store.exists('gps_config') else True
         if not gps_enabled:
             return
         if not hasattr(self, 'kalman_filter'):
             self.kalman_filter = KalmanLatLon(q_metres_per_second=3.0)
 
+        def _attach_gps_on_ui_thread():
+            from android.runnable import run_on_ui_thread
+
+            @run_on_ui_thread
+            def _do_start():
+                try:
+                    activity = PythonActivity.mActivity
+                    if activity is None:
+                        return
+                    self.location_manager = activity.getSystemService(Context.LOCATION_SERVICE)
+                    if self.location_manager is None:
+                        return
+                    if not hasattr(self, 'location_listener') or self.location_listener is None:
+                        self.location_listener = NativeLocationListener(self.on_native_location)
+
+                    try:
+                        self.location_manager.removeUpdates(self.location_listener)
+                    except Exception:
+                        pass
+
+                    Looper = autoclass('android.os.Looper')
+                    main_looper = Looper.getMainLooper()
+                    started_any = False
+
+                    for prov in (LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER):
+                        try:
+                            min_t = 3000 if prov == LocationManager.GPS_PROVIDER else 5000
+                            min_d = 3.0 if prov == LocationManager.GPS_PROVIDER else 5.0
+                            self.location_manager.requestLocationUpdates(prov, min_t, min_d, self.location_listener, main_looper)
+                            started_any = True
+                        except Exception:
+                            pass
+
+                    if started_any:
+                        for prov in (LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER):
+                            try:
+                                last_loc = self.location_manager.getLastKnownLocation(prov)
+                                if last_loc is not None:
+                                    self.on_native_location(last_loc)
+                            except Exception:
+                                pass
+
+                    try:
+                        pm = activity.getSystemService(Context.POWER_SERVICE)
+                        if pm is not None:
+                            if not getattr(self, 'wake_lock', None):
+                                self.wake_lock = pm.newWakeLock(1, 'MagPro:GPSLock')
+                                self.wake_lock.setReferenceCounted(False)
+                            if not self.wake_lock.isHeld():
+                                self.wake_lock.acquire()
+                    except Exception:
+                        pass
+                except Exception:
+                    self.notify("Erreur d'initialisation GPS", 'error')
+
+            _do_start()
+
+        try:
+            from android.permissions import check_permission
+            has_fine = check_permission(Permission.ACCESS_FINE_LOCATION)
+            has_coarse = check_permission(Permission.ACCESS_COARSE_LOCATION)
+        except Exception:
+            has_fine = False
+            has_coarse = False
+
+        if has_fine or has_coarse:
+            _attach_gps_on_ui_thread()
+            return
+
+        if not ask_permission:
+            return
+
         def _on_perm(permissions, grants):
-            if not grants or not grants[0]:
+            if not grants or not any(grants):
                 self.notify('Permission GPS refusée', 'error')
                 return
-            try:
-                activity = PythonActivity.mActivity
-                self.location_manager = activity.getSystemService(Context.LOCATION_SERVICE)
-                if not hasattr(self, 'location_listener'):
-                    self.location_listener = NativeLocationListener(self.on_native_location)
-                self.location_manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3000, 5.0, self.location_listener)
-                self.location_manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 3000, 5.0, self.location_listener)
-                pm = activity.getSystemService(Context.POWER_SERVICE)
-                if not getattr(self, 'wake_lock', None):
-                    self.wake_lock = pm.newWakeLock(1, 'MagPro:GPSLock')
-                    self.wake_lock.acquire()
-            except Exception:
-                self.notify("Erreur d'initialisation GPS", 'error')
+            _attach_gps_on_ui_thread()
 
         request_permissions([Permission.ACCESS_FINE_LOCATION, Permission.ACCESS_COARSE_LOCATION], _on_perm)
 
@@ -16403,32 +16508,51 @@ class StockApp(MDApp):
         if platform != 'android':
             return
         try:
-            if getattr(self, 'location_manager', None) and getattr(self, 'location_listener', None):
-                self.location_manager.removeUpdates(self.location_listener)
-            if getattr(self, 'wake_lock', None) and self.wake_lock.isHeld():
-                self.wake_lock.release()
-                self.wake_lock = None
+            from android.runnable import run_on_ui_thread
+
+            @run_on_ui_thread
+            def _do_stop():
+                try:
+                    if getattr(self, 'location_manager', None) and getattr(self, 'location_listener', None):
+                        self.location_manager.removeUpdates(self.location_listener)
+                    if getattr(self, 'wake_lock', None):
+                        try:
+                            if self.wake_lock.isHeld():
+                                self.wake_lock.release()
+                        except Exception:
+                            pass
+                        self.wake_lock = None
+                except Exception:
+                    pass
+
+            _do_stop()
         except Exception:
             pass
 
     def on_native_location(self, location):
+        if location is None:
+            return
         try:
             if not self.is_better_location(location, getattr(self, 'current_best_location', None)):
                 return
-            self.current_best_location = location
             accuracy = float(location.getAccuracy())
             if accuracy > 50:
                 return
+            self.current_best_location = location
             raw_lat, raw_lon = float(location.getLatitude()), float(location.getLongitude())
             speed = float(location.getSpeed()) * 3.6
             ts_ms = float(location.getTime())
+            safe_acc = max(1.0, accuracy)
             if hasattr(self, 'kalman_filter'):
-                lat, lon = self.kalman_filter.process(raw_lat, raw_lon, accuracy, ts_ms)
+                lat, lon = self.kalman_filter.process(raw_lat, raw_lon, safe_acc, ts_ms)
             else:
                 lat, lon = raw_lat, raw_lon
             ts_sec = time.time()
             key = f'{int(ts_sec)}_{random.randint(100, 999)}'
-            self.gps_store.put(key, lat=lat, lon=lon, speed=speed, accuracy=accuracy, timestamp=ts_sec, date=str(datetime.now().date()), synced=False)
+            if getattr(self, '_gps_store_lock', None) is None:
+                self._gps_store_lock = threading.Lock()
+            with self._gps_store_lock:
+                self.gps_store.put(key, lat=lat, lon=lon, speed=speed, accuracy=accuracy, timestamp=ts_sec, date=str(datetime.now().date()), synced=False)
             self.sync_gps_data()
         except Exception:
             pass
@@ -16459,39 +16583,53 @@ class StockApp(MDApp):
             if not self.current_user_name:
                 return
 
-        unsynced = [k for k in self.gps_store.keys() if not self.gps_store.get(k).get('synced', False)]
-        if not unsynced:
-            return
-        unsynced.sort(key=lambda k: self.gps_store.get(k).get('timestamp', 0))
-        batch_keys = unsynced[:50]
-        payload = [
-            {
-                'username': self.current_user_name,
-                'lat': self.gps_store.get(k)['lat'],
-                'lon': self.gps_store.get(k)['lon'],
-                'speed': self.gps_store.get(k).get('speed', 0),
-                'timestamp': self.gps_store.get(k)['timestamp'],
-                'key': k,
-            }
-            for k in batch_keys
-        ]
+        if getattr(self, '_gps_store_lock', None) is None:
+            self._gps_store_lock = threading.Lock()
+
+        with self._gps_store_lock:
+            unsynced = [k for k in self.gps_store.keys() if not self.gps_store.get(k).get('synced', False)]
+            if not unsynced:
+                return
+            unsynced.sort(key=lambda k: self.gps_store.get(k).get('timestamp', 0))
+            batch_keys = unsynced[:50]
+            payload = [
+                {
+                    'username': self.current_user_name,
+                    'lat': self.gps_store.get(k)['lat'],
+                    'lon': self.gps_store.get(k)['lon'],
+                    'speed': self.gps_store.get(k).get('speed', 0),
+                    'timestamp': self.gps_store.get(k)['timestamp'],
+                    'key': k,
+                }
+                for k in batch_keys
+            ]
+            has_more = len(unsynced) > 50
+
         self.is_gps_syncing = True
+        url = f'{self.api_base}/api/update_location'
+        headers = ApiClient.build_headers()
 
-        def _on_ok(req, res):
-            for it in payload:
-                k = it['key']
-                if self.gps_store.exists(k):
-                    stored = self.gps_store.get(k)
-                    stored['synced'] = True
-                    self.gps_store.put(k, **stored)
-            self.is_gps_syncing = False
-            if len(unsynced) > 50:
-                Clock.schedule_once(lambda dt: self.sync_gps_data(), 0.1)
+        def _worker():
+            ok = False
+            try:
+                res = requests.post(url, json=payload, headers=headers, timeout=8, verify=False)
+                if res.status_code in (200, 201):
+                    ok = True
+                    with self._gps_store_lock:
+                        for it in payload:
+                            k = it['key']
+                            if self.gps_store.exists(k):
+                                stored = self.gps_store.get(k)
+                                stored['synced'] = True
+                                self.gps_store.put(k, **stored)
+            except Exception:
+                pass
+            finally:
+                self.is_gps_syncing = False
+                if ok and has_more:
+                    self.sync_gps_data()
 
-        def _on_fail(req, err):
-            self.is_gps_syncing = False
-
-        UrlRequest(f'{self.api_base}/api/update_location', req_body=json.dumps(payload), method='POST', on_success=_on_ok, on_failure=_on_fail, on_error=_on_fail, timeout=8)
+        threading.Thread(target=_worker, daemon=True).start()
 
     def cleanup_old_gps_logs(self):
         try:
