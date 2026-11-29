@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from PIL import Image, ImageDraw, ImageFont
 
+
 # ======================= 1. ENVIRONNEMENT, JOURNAUX & PONTS MATÉRIELS ANDROID ==========================
 
 DEBUG = False
@@ -636,11 +637,13 @@ class CustomUrlRequest(OriginalUrlRequest):
         headers = dict(kwargs.get('req_headers') or {})
         headers.setdefault('Content-type', 'application/json')
         headers.setdefault('Accept', 'application/json')
+        headers.setdefault('User-Agent', 'MagProMobile/Android')
         if 'X-Server-PIN' not in headers and app and getattr(app, 'store', None) and app.store.exists('config'):
             pin = str(app.store.get('config').get('server_pin', '') or '').strip()
             if pin:
                 headers['X-Server-PIN'] = pin
         kwargs['req_headers'] = headers
+        kwargs['verify'] = False
         super().__init__(url, **kwargs)
 
 
@@ -1366,16 +1369,21 @@ class NoMenuTextField(MDTextField):
 class SmartTextField(MDTextField):
 
     def __init__(self, **kwargs):
-        self._raw_text = ''
+        kwargs.setdefault('font_name', 'ArabicFont')
+        kwargs.setdefault('font_name_hint_text', 'ArabicFont')
+        kwargs.setdefault('keyboard_suggestions', False)
+        self._raw_text = str(kwargs.get('text', '') or '')
+        self._updating_display = False
+        self._cursor_ev = None
         self.base_direction = 'ltr'
         self.halign = 'left'
         super().__init__(**kwargs)
         self.font_name = 'ArabicFont'
         self.font_name_hint_text = 'ArabicFont'
         self.keyboard_suggestions = False
-        if self.text:
-            self._raw_text = self.text
+        if self._raw_text:
             self._update_display()
+        Clock.schedule_once(self._sync_hint_position, 0)
 
     def _apply_input_filter(self, substring: str, from_undo: bool = False) -> str:
         flt = getattr(self, 'input_filter', None)
@@ -1402,15 +1410,27 @@ class SmartTextField(MDTextField):
 
     def set_raw_value(self, value: str):
         raw = str(value or '')
-        if getattr(self, 'input_filter', None):
+        if not self.password and getattr(self, 'input_filter', None):
             prev = self._raw_text
             self._raw_text = ''
             raw = self._apply_input_filter(raw, False)
             self._raw_text = prev
         self._raw_text = raw
-        self._update_display()
+        if self.password:
+            self._updating_display = True
+            try:
+                self.text = self._raw_text
+            finally:
+                self._updating_display = False
+            Clock.schedule_once(self._sync_hint_position, 0)
+        else:
+            self._update_display()
 
     def insert_text(self, substring, from_undo=False):
+        if self.password:
+            self._raw_text += substring
+            super().insert_text(substring, from_undo=from_undo)
+            return
         filtered = self._apply_input_filter(substring, from_undo)
         if not filtered:
             return
@@ -1418,17 +1438,49 @@ class SmartTextField(MDTextField):
         self._update_display()
 
     def do_backspace(self, from_undo=False, mode='bkspc'):
+        if self.password:
+            if self._raw_text:
+                self._raw_text = self._raw_text[:-1]
+            super().do_backspace(from_undo=from_undo, mode=mode)
+            return
         if not self._raw_text:
             return
         self._raw_text = self._raw_text[:-1]
         self._update_display()
 
     def _update_display(self):
-        self.text = ar_visual(self._raw_text, _INPUT_RESHAPER) if self._raw_text else ''
-        self._update_alignment(self._raw_text)
-        Clock.schedule_once(self._set_cursor_to_end, 0)
+        self._updating_display = True
+        try:
+            self.text = ar_visual(self._raw_text, _INPUT_RESHAPER) if self._raw_text else ''
+            self._update_alignment(self._raw_text)
+        finally:
+            self._updating_display = False
+        if self._cursor_ev:
+            self._cursor_ev.cancel()
+        self._cursor_ev = Clock.schedule_once(self._set_cursor_to_end, 0)
+        Clock.schedule_once(self._sync_hint_position, 0)
+
+    def _sync_hint_position(self, dt=0):
+        if self.text and not self.focus:
+            parent_on_text = getattr(super(), 'on_text', None)
+            if callable(parent_on_text):
+                parent_on_text(self, self.text)
+            set_text_fn = getattr(self, 'set_text', None)
+            if callable(set_text_fn):
+                set_text_fn(self, self.text)
+            set_labels_fn = getattr(self, 'set_objects_labels', None)
+            if callable(set_labels_fn):
+                set_labels_fn()
+
+    def on_size(self, *args):
+        parent_on_size = getattr(super(), 'on_size', None)
+        if callable(parent_on_size):
+            parent_on_size(*args)
+        if self.text:
+            Clock.schedule_once(self._sync_hint_position, 0)
 
     def _set_cursor_to_end(self, dt):
+        self._cursor_ev = None
         self.cursor = (len(self.text), 0)
 
     def _update_alignment(self, text: str):
@@ -1441,13 +1493,27 @@ class SmartTextField(MDTextField):
         self.base_direction = 'rtl' if has_arabic else 'ltr'
 
     def get_value(self) -> str:
+        if self.password:
+            return self.text or self._raw_text
         if not self._raw_text and self.text:
             return self.text
         return self._raw_text
 
+    def clear(self):
+        self.set_raw_value('')
+
     def on_text(self, instance, value):
+        parent_on_text = getattr(super(), 'on_text', None)
+        if callable(parent_on_text):
+            parent_on_text(instance, value)
+        if self._updating_display:
+            return
+        if self.password:
+            self._raw_text = value or ''
+            return
         if value == '' and self._raw_text != '':
             self._raw_text = ''
+            self._update_alignment('')
 
 
 class CartRecycleItem(RecycleDataViewBehavior, MDCard):
@@ -4228,13 +4294,13 @@ class StockApp(MDApp):
         user_card = MDCard(
             orientation='horizontal',
             size_hint=(1, None),
-            height=dp(58),
+            height=dp(64),
             radius=[12],
             elevation=0,
             md_bg_color=(0.98, 0.99, 1, 1),
             line_color=soft_border,
             line_width=1.1,
-            padding=[dp(14), dp(2), dp(12), dp(4)],
+            padding=[dp(14), dp(8), dp(12), dp(4)],
             spacing=dp(8),
         )
         user_card.add_widget(
@@ -4263,13 +4329,13 @@ class StockApp(MDApp):
         pass_card = MDCard(
             orientation='horizontal',
             size_hint=(1, None),
-            height=dp(58),
+            height=dp(64),
             radius=[12],
             elevation=0,
             md_bg_color=(0.98, 0.99, 1, 1),
             line_color=soft_border,
             line_width=1.1,
-            padding=[dp(14), dp(2), dp(4), dp(4)],
+            padding=[dp(14), dp(8), dp(4), dp(4)],
             spacing=dp(8),
         )
         pass_card.add_widget(
@@ -4347,6 +4413,8 @@ class StockApp(MDApp):
             self.user_sales_mode = creds.get('sales_mode', LOC_STORE)
             self.username_field.set_raw_value(saved_user)
             self.password_field.set_raw_value(saved_pass)
+            Clock.schedule_once(self.username_field._sync_hint_position, 0)
+            Clock.schedule_once(self.password_field._sync_hint_position, 0)
             self.current_user_name = saved_user
             self.update_dashboard_layout()
             self.update_location_display()
@@ -4587,7 +4655,7 @@ class StockApp(MDApp):
         if len(servers) <= 1:
             return
 
-        content = MDBoxLayout(orientation='vertical', size_hint_y=None, height=min(dp(520), Window.height * 0.78), spacing=dp(10), padding=[0, dp(2), 0, 0])
+        content = MDBoxLayout(orientation='vertical', size_hint_y=None, height=min(dp(620), Window.height * 0.86), spacing=dp(8), padding=[0, dp(2), 0, 0])
 
         def trigger_refresh(x=None):
             if getattr(self, 'is_refreshing_stores', False):
@@ -4596,7 +4664,7 @@ class StockApp(MDApp):
             if hasattr(self, 'btn_refresh_magasin'):
                 self.btn_refresh_magasin.disabled = True
             for idx, lbl in self.store_status_labels.items():
-                lbl.text = 'Vérification...'
+                lbl.text = 'Vérif...'
                 lbl.theme_text_color = 'Hint'
                 icon = self.store_status_icons.get(idx)
                 if icon:
@@ -4607,13 +4675,13 @@ class StockApp(MDApp):
         header_tools = MDCard(
             orientation='horizontal',
             size_hint=(1, None),
-            height=dp(44),
-            radius=[10],
+            height=dp(40),
+            radius=[11],
             elevation=0,
             md_bg_color=(0.94, 0.97, 1, 1),
             line_color=(0.80, 0.88, 0.97, 1),
             line_width=1,
-            padding=[dp(12), 0, dp(6), 0],
+            padding=[dp(12), 0, dp(5), 0],
             spacing=dp(8),
         )
         header_tools.add_widget(MDLabel(text='Actualiser l’état des serveurs', font_style='Caption', bold=True, theme_text_color='Secondary', pos_hint={'center_y': 0.5}))
@@ -4622,14 +4690,15 @@ class StockApp(MDApp):
             (0.86, 0.92, 1, 1),
             (0.09, 0.44, 0.84, 1),
             on_release=trigger_refresh,
-            size_dp=34,
-            icon_size='19sp',
+            size_dp=32,
+            radius=9,
+            icon_size='18sp',
         )
         header_tools.add_widget(self.btn_refresh_magasin)
         content.add_widget(header_tools)
 
         scroll = MDScrollView(size_hint_y=1, bar_width=dp(3))
-        list_layout = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(8), padding=[dp(2), dp(2), dp(2), dp(4)])
+        list_layout = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(7), padding=[dp(2), dp(2), dp(2), dp(4)])
         self.store_status_icons = {}
         self.store_status_labels = {}
         self.store_online_flags = {}
@@ -4639,37 +4708,62 @@ class StockApp(MDApp):
             is_active = original_idx == active_index
             card = MDCard(
                 orientation='horizontal',
-                padding=[dp(12), dp(8)],
-                spacing=dp(12),
+                padding=[dp(12), 0, dp(12), 0],
+                spacing=dp(10),
                 size_hint_y=None,
-                height=dp(66),
+                height=dp(54),
                 radius=[12],
                 elevation=0,
-                md_bg_color=(0.90, 0.95, 1, 1) if is_active else (0.98, 0.98, 0.99, 1),
-                line_color=(0.09, 0.44, 0.84, 0.6) if is_active else (0.88, 0.90, 0.94, 1),
+                md_bg_color=(0.90, 0.95, 1, 1) if is_active else (0.985, 0.99, 1, 1),
+                line_color=(0.09, 0.44, 0.84, 0.6) if is_active else (0.87, 0.89, 0.94, 1),
                 line_width=1.3 if is_active else 1,
                 ripple_behavior=True,
                 on_release=lambda x, idx=original_idx: self._on_store_selected(idx),
             )
-            pill = self._ui_icon_pill('wifi-sync', (0.92, 0.94, 0.97, 1), (0.5, 0.5, 0.5, 1), size_dp=40, radius=11, icon_size='22sp')
+            pill = self._ui_icon_pill('wifi-sync', (0.92, 0.94, 0.97, 1), (0.5, 0.5, 0.5, 1), size_dp=34, radius=10, icon_size='19sp')
             self.store_status_icons[original_idx] = pill._ico
             self.store_online_flags[original_idx] = False
             card.add_widget(pill)
 
-            txt_box = MDBoxLayout(orientation='vertical', pos_hint={'center_y': 0.5}, spacing=dp(2))
-            txt_box.add_widget(MDLabel(text=self.fix_text(srv.get('name', 'Inconnu')), bold=True, font_style='Subtitle2', theme_text_color='Primary', font_name='ArabicFont'))
-            lbl_status = MDLabel(text='Vérification...', font_style='Caption', theme_text_color='Hint')
+            card.add_widget(
+                MDLabel(
+                    text=self.fix_text(srv.get('name', 'Inconnu')),
+                    bold=True,
+                    font_style='Subtitle2',
+                    font_size='14.5sp',
+                    theme_text_color='Primary',
+                    font_name='ArabicFont',
+                    size_hint_x=1,
+                    max_lines=1,
+                    shorten=True,
+                    shorten_from='right',
+                    valign='middle',
+                    pos_hint={'center_y': 0.5},
+                )
+            )
+            lbl_status = MDLabel(
+                text='Vérif...',
+                font_style='Caption',
+                font_size='12sp',
+                bold=True,
+                theme_text_color='Hint',
+                halign='right',
+                valign='middle',
+                size_hint_x=None,
+                width=dp(74),
+                max_lines=1,
+                pos_hint={'center_y': 0.5},
+            )
             self.store_status_labels[original_idx] = lbl_status
-            txt_box.add_widget(lbl_status)
-            card.add_widget(txt_box)
+            card.add_widget(lbl_status)
 
             if is_active:
-                card.add_widget(MDIcon(icon='check-circle', theme_text_color='Custom', text_color=(0.09, 0.44, 0.84, 1), font_size='22sp', size_hint=(None, None), size=(dp(24), dp(24)), pos_hint={'center_y': 0.5}))
+                card.add_widget(MDIcon(icon='check-circle', theme_text_color='Custom', text_color=(0.09, 0.44, 0.84, 1), font_size='20sp', size_hint=(None, None), size=(dp(22), dp(22)), pos_hint={'center_y': 0.5}))
             list_layout.add_widget(card)
 
         scroll.add_widget(list_layout)
         content.add_widget(scroll)
-        content.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), height=46, on_release=lambda x: self.dialog_select_magasin.dismiss()))
+        content.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), height=44, on_release=lambda x: self.dialog_select_magasin.dismiss()))
 
         self.dialog_select_magasin = MDDialog(
             title='Choisir un magasin',
@@ -4677,9 +4771,9 @@ class StockApp(MDApp):
             content_cls=content,
             radius=[18, 18, 18, 18],
             buttons=[],
-            size_hint=(0.94, None),
+            size_hint=(0.95, None),
         )
-        self._fit_dialog(self.dialog_select_magasin)
+        self._fit_dialog(self.dialog_select_magasin, top_pad=14, side_pad=12, bottom_pad=12, spacer_top=4)
         self.dialog_select_magasin.open()
         trigger_refresh()
 
@@ -4694,7 +4788,7 @@ class StockApp(MDApp):
             if hasattr(self, 'btn_refresh_magasin'):
                 self.btn_refresh_magasin.disabled = False
             for idx, lbl in getattr(self, 'store_status_labels', {}).items():
-                if lbl.text == 'Vérification...':
+                if lbl.text in ('Vérif...', 'Vérification...'):
                     self._update_store_status_ui(idx, False)
 
         self.force_unlock_event = Clock.schedule_once(_force_unlock, 3.5)
@@ -5010,16 +5104,16 @@ class StockApp(MDApp):
 
         content = MDBoxLayout(
             orientation='vertical',
-            spacing=dp(10),
+            spacing=dp(8),
             size_hint_y=None,
-            height=min(dp(540), Window.height * 0.78),
+            height=min(dp(640), Window.height * 0.86),
             padding=[0, dp(2), 0, 0],
         )
         scroll = MDScrollView(size_hint_y=1, bar_width=dp(3))
         stores_layout = MDBoxLayout(
             orientation='vertical',
             adaptive_height=True,
-            spacing=dp(8),
+            spacing=dp(7),
             padding=[dp(2), dp(2), dp(2), dp(4)],
         )
 
@@ -5039,31 +5133,56 @@ class StockApp(MDApp):
             card = MDCard(
                 orientation='horizontal',
                 size_hint_y=None,
-                height=dp(68),
-                padding=[dp(10), dp(6), dp(8), dp(6)],
-                spacing=dp(10),
+                height=dp(54),
+                padding=[dp(10), 0, dp(8), 0],
+                spacing=dp(9),
                 radius=[12],
-                md_bg_color=(0.90, 0.97, 0.92, 1) if is_active else (0.98, 0.98, 0.99, 1),
-                line_color=(0.04, 0.62, 0.25, 0.5) if is_active else (0.88, 0.90, 0.94, 1),
+                md_bg_color=(0.90, 0.97, 0.92, 1) if is_active else (0.985, 0.99, 1, 1),
+                line_color=(0.04, 0.62, 0.25, 0.5) if is_active else (0.87, 0.89, 0.94, 1),
                 line_width=1.2 if is_active else 1,
                 elevation=0,
                 ripple_behavior=True,
                 on_release=lambda x, idx=original_idx: _select_store(idx),
             )
-            pill = self._ui_icon_pill('wifi-sync', (0.92, 0.94, 0.97, 1), (0.5, 0.5, 0.5, 1), size_dp=38, radius=10, icon_size='20sp')
+            pill = self._ui_icon_pill('wifi-sync', (0.92, 0.94, 0.97, 1), (0.5, 0.5, 0.5, 1), size_dp=34, radius=10, icon_size='19sp')
             self.store_status_icons_mgr = getattr(self, 'store_status_icons_mgr', {})
             self.mgr_status_icons[original_idx] = pill._ico
             card.add_widget(pill)
 
-            info_col = MDBoxLayout(orientation='vertical', pos_hint={'center_y': 0.5}, spacing=dp(2))
-            info_col.add_widget(MDLabel(text=self.fix_text(srv.get('name', 'Magasin')), bold=True, font_style='Subtitle2', theme_text_color='Primary', font_name='ArabicFont', shorten=True))
-            lbl_stat = MDLabel(text='Vérification...', font_style='Caption', theme_text_color='Hint')
+            card.add_widget(
+                MDLabel(
+                    text=self.fix_text(srv.get('name', 'Magasin')),
+                    bold=True,
+                    font_style='Subtitle2',
+                    font_size='14.5sp',
+                    theme_text_color='Primary',
+                    font_name='ArabicFont',
+                    size_hint_x=1,
+                    max_lines=1,
+                    shorten=True,
+                    shorten_from='right',
+                    valign='middle',
+                    pos_hint={'center_y': 0.5},
+                )
+            )
+            lbl_stat = MDLabel(
+                text='Vérif...',
+                font_style='Caption',
+                font_size='12sp',
+                bold=True,
+                theme_text_color='Hint',
+                halign='right',
+                valign='middle',
+                size_hint_x=None,
+                width=dp(68),
+                max_lines=1,
+                pos_hint={'center_y': 0.5},
+            )
             self.mgr_status_labels[original_idx] = lbl_stat
-            info_col.add_widget(lbl_stat)
-            card.add_widget(info_col)
+            card.add_widget(lbl_stat)
 
             if is_active:
-                card.add_widget(MDIcon(icon='check-circle', theme_text_color='Custom', text_color=(0.04, 0.62, 0.25, 1), font_size='22sp', size_hint=(None, None), size=(dp(24), dp(24)), pos_hint={'center_y': 0.5}))
+                card.add_widget(MDIcon(icon='check-circle', theme_text_color='Custom', text_color=(0.04, 0.62, 0.25, 1), font_size='20sp', size_hint=(None, None), size=(dp(22), dp(22)), pos_hint={'center_y': 0.5}))
 
             card.add_widget(
                 self._ui_icon_pill(
@@ -5071,9 +5190,9 @@ class StockApp(MDApp):
                     (0.90, 0.95, 1, 1),
                     (0.09, 0.44, 0.84, 1),
                     on_release=lambda x, idx=original_idx: [self.stores_dialog.dismiss(), self.open_edit_server_dialog(idx)],
-                    size_dp=36,
+                    size_dp=34,
                     radius=10,
-                    icon_size='19sp',
+                    icon_size='18sp',
                 )
             )
             stores_layout.add_widget(card)
@@ -5085,14 +5204,14 @@ class StockApp(MDApp):
                 'Ajouter un magasin',
                 (0.09, 0.44, 0.84, 1),
                 icon='plus-circle-outline',
-                height=48,
+                height=44,
                 elevation=1,
                 on_release=lambda x: [self.stores_dialog.dismiss(), self.open_edit_server_dialog(None)],
             )
         )
-        btns = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, None), height=dp(44))
-        btns.add_widget(self._ui_card_btn('RETOUR', (0.92, 0.93, 0.95, 1), text_color=(0.09, 0.44, 0.84, 1), size_hint_x=0.5, height=44, on_release=lambda x: [self.stores_dialog.dismiss(), self.open_ip_settings()]))
-        btns.add_widget(self._ui_card_btn('FERMER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.5, height=44, on_release=lambda x: self.stores_dialog.dismiss()))
+        btns = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, None), height=dp(42))
+        btns.add_widget(self._ui_card_btn('RETOUR', (0.92, 0.93, 0.95, 1), text_color=(0.09, 0.44, 0.84, 1), size_hint_x=0.5, height=42, on_release=lambda x: [self.stores_dialog.dismiss(), self.open_ip_settings()]))
+        btns.add_widget(self._ui_card_btn('FERMER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.5, height=42, on_release=lambda x: self.stores_dialog.dismiss()))
         content.add_widget(btns)
 
         self.stores_dialog = MDDialog(
@@ -5101,9 +5220,9 @@ class StockApp(MDApp):
             content_cls=content,
             radius=[18, 18, 18, 18],
             buttons=[],
-            size_hint=(0.94, None),
+            size_hint=(0.95, None),
         )
-        self._fit_dialog(self.stores_dialog)
+        self._fit_dialog(self.stores_dialog, top_pad=14, side_pad=12, bottom_pad=12, spacer_top=4)
         self.stores_dialog.open()
 
         def _ping_one(idx: int, srv: dict):
@@ -5622,92 +5741,138 @@ class StockApp(MDApp):
                     adaptive_height=True,
                 )
 
-                header_multi = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(42), spacing=dp(8))
-                header_multi.add_widget(
-                    self._ui_icon_pill(
-                        'server-network',
-                        multi_blue,
-                        (1, 1, 1, 1),
-                        size_dp=38,
-                        radius=12,
-                        icon_size='20sp',
-                    )
-                )
+                header_multi = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(50), spacing=dp(10))
 
                 title_col = MDBoxLayout(
                     orientation='vertical',
                     size_hint_x=1,
-                    adaptive_height=True,
-                    spacing=dp(1),
+                    size_hint_y=None,
+                    height=dp(50),
+                    spacing=dp(3),
                     pos_hint={'center_y': 0.5},
                 )
                 lbl_multi_title = MDLabel(
                     text='MULTI-MAGASINS',
                     font_name='RobotoBold',
-                    font_size='13.5sp',
+                    font_size='14.5sp',
                     theme_text_color='Custom',
                     text_color=(0.06, 0.16, 0.36, 1),
+                    halign='center',
+                    valign='middle',
                     max_lines=1,
                     shorten=False,
                     shorten_from='right',
-                    size_hint_y=None,
-                    height=dp(19),
+                    size_hint=(1, None),
+                    height=dp(22),
                 )
 
-                def _fit_multi_title(*_):
-                    if title_col.width <= 0:
-                        return
-                    mw = max(dp(20), title_col.width - dp(2))
-                    sp = 13.5
-                    lbl_multi_title.shorten = False
-                    lbl_multi_title.text_size = (None, None)
-                    lbl_multi_title.font_size = f'{sp}sp'
-                    lbl_multi_title.texture_update()
-                    while lbl_multi_title.texture_size[0] > mw and sp > 10.5:
-                        sp = max(10.5, sp - 0.5)
+                status_pill_btn = MDCard(
+                    orientation='horizontal',
+                    size_hint=(1, None),
+                    height=dp(25),
+                    radius=[9],
+                    elevation=0,
+                    md_bg_color=(0.95, 0.98, 1, 1),
+                    line_color=(0.45, 0.66, 0.94, 1),
+                    line_width=1,
+                    padding=[dp(8), 0],
+                    spacing=dp(5),
+                    ripple_behavior=True,
+                    on_release=self.open_multi_stores_status_dialog,
+                )
+                status_pill_ico = MDIcon(
+                    icon='server-network',
+                    theme_text_color='Custom',
+                    text_color=multi_blue,
+                    font_size='13.5sp',
+                    size_hint=(None, None),
+                    size=(dp(14), dp(14)),
+                    pos_hint={'center_y': 0.5},
+                )
+                lbl_multi_sub = MDLabel(
+                    text=f'Vérifier réseau ({len(valid_stores)} mag.)',
+                    font_name='RobotoBold',
+                    font_size='10.5sp',
+                    theme_text_color='Custom',
+                    text_color=multi_blue,
+                    max_lines=1,
+                    shorten=False,
+                    shorten_from='right',
+                    halign='center',
+                    valign='middle',
+                    size_hint=(None, None),
+                    height=dp(25),
+                    pos_hint={'center_y': 0.5},
+                )
+                status_pill_btn.add_widget(MDBoxLayout())
+                status_pill_btn.add_widget(status_pill_ico)
+                status_pill_btn.add_widget(lbl_multi_sub)
+                status_pill_btn.add_widget(MDBoxLayout())
+
+                def _fit_multi_header(*_):
+                    if title_col.width > 0:
+                        mw = max(dp(20), title_col.width - dp(2))
+                        sp = 14.5
+                        lbl_multi_title.shorten = False
+                        lbl_multi_title.text_size = (None, None)
                         lbl_multi_title.font_size = f'{sp}sp'
                         lbl_multi_title.texture_update()
-                    lbl_multi_title.text_size = (mw, dp(19))
-                    if lbl_multi_title.texture_size[0] > mw:
-                        lbl_multi_title.shorten = True
+                        while lbl_multi_title.texture_size[0] > mw and sp > 10.0:
+                            sp = max(10.0, sp - 0.5)
+                            lbl_multi_title.font_size = f'{sp}sp'
+                            lbl_multi_title.texture_update()
+                        lbl_multi_title.text_size = (mw, dp(22))
+                        if lbl_multi_title.texture_size[0] > mw:
+                            lbl_multi_title.shorten = True
 
-                title_col.bind(width=_fit_multi_title)
-                Clock.schedule_once(_fit_multi_title, 0)
+                    if status_pill_btn.width > 0:
+                        pill_mw = max(dp(20), status_pill_btn.width - dp(36))
+                        psp = 10.5
+                        lbl_multi_sub.shorten = False
+                        lbl_multi_sub.text_size = (None, None)
+                        lbl_multi_sub.font_size = f'{psp}sp'
+                        lbl_multi_sub.texture_update()
+                        while lbl_multi_sub.texture_size[0] > pill_mw and psp > 8.0:
+                            psp = max(8.0, psp - 0.5)
+                            lbl_multi_sub.font_size = f'{psp}sp'
+                            lbl_multi_sub.texture_update()
+                        nat_w = lbl_multi_sub.texture_size[0]
+                        if nat_w > pill_mw:
+                            lbl_multi_sub.width = pill_mw
+                            lbl_multi_sub.text_size = (pill_mw, dp(25))
+                            lbl_multi_sub.shorten = True
+                        else:
+                            lbl_multi_sub.width = nat_w
+                            lbl_multi_sub.text_size = (None, None)
+                            lbl_multi_sub.shorten = False
 
-                lbl_multi_sub = MDLabel(
-                    text=f'{len(valid_stores)} magasins actifs',
-                    font_size='11sp',
-                    bold=True,
-                    theme_text_color='Custom',
-                    text_color=(0.24, 0.40, 0.65, 1),
-                    max_lines=1,
-                    shorten=True,
-                    size_hint_y=None,
-                    height=dp(15),
-                )
+                title_col.bind(width=_fit_multi_header)
+                status_pill_btn.bind(width=_fit_multi_header)
+                Clock.schedule_once(_fit_multi_header, 0)
+
                 title_col.add_widget(lbl_multi_title)
-                title_col.add_widget(lbl_multi_sub)
+                title_col.add_widget(status_pill_btn)
                 header_multi.add_widget(title_col)
 
                 btn_m_hist = self._ui_card_btn(
-                    'HISTORIQUE',
-                    (1, 1, 1, 1),
-                    text_color=multi_blue,
-                    icon='history',
-                    height=36,
-                    radius=12,
-                    font_size='11sp',
-                    border_color=(0.60, 0.74, 0.94, 1),
+                    'SUIVI MIROIR',
+                    (0.35, 0.20, 0.72, 1),
+                    text_color=(1, 1, 1, 1),
+                    icon='swap-horizontal-bold',
+                    height=50,
+                    radius=13,
+                    font_size='11.5sp',
+                    border_color=(0.28, 0.14, 0.62, 1),
                     elevation=1,
                     on_release=lambda x: self.open_remote_transfer_selector('remote_history'),
                 )
                 btn_m_hist.size_hint_x = None
-                btn_m_hist.width = dp(118)
+                btn_m_hist.width = dp(126)
                 btn_m_hist.padding = [dp(10), 0]
-                btn_m_hist.spacing = dp(4)
+                btn_m_hist.spacing = dp(5)
                 if getattr(btn_m_hist, '_ico', None):
-                    btn_m_hist._ico.font_size = '16sp'
-                    btn_m_hist._ico.size = (dp(17), dp(17))
+                    btn_m_hist._ico.font_size = '18sp'
+                    btn_m_hist._ico.size = (dp(19), dp(19))
                 header_multi.add_widget(btn_m_hist)
                 multi_card.add_widget(header_multi)
                 multi_card.add_widget(MDSeparator(height=dp(1), color=(0.76, 0.84, 0.95, 1)))
@@ -5742,7 +5907,7 @@ class StockApp(MDApp):
                         halign='center',
                         valign='middle',
                         font_name='RobotoBold',
-                        font_size='11sp',
+                        font_size='11.5sp',
                         theme_text_color='Custom',
                         text_color=(0.12, 0.16, 0.24, 1),
                         max_lines=1,
@@ -5754,7 +5919,7 @@ class StockApp(MDApp):
                         if c.width <= 0:
                             return
                         mw = max(dp(16), c.width - dp(8))
-                        sp = 11.0
+                        sp = 11.5
                         lbl_act.shorten = False
                         lbl_act.text_size = (None, None)
                         lbl_act.font_size = f'{sp}sp'
@@ -5773,19 +5938,18 @@ class StockApp(MDApp):
                     return c
 
                 row_tr = MDBoxLayout(orientation='horizontal', spacing=dp(8), adaptive_height=True)
-                row_tr.add_widget(_modern_action('package-up', 'ENVOYER', (0.07, 0.40, 0.82, 1), (0.97, 0.99, 1, 1), lambda x: self.open_remote_transfer_selector('remote_transfer_out')))
-                row_tr.add_widget(_modern_action('package-down', 'RECEVOIR', (0.04, 0.58, 0.25, 1), (0.94, 0.99, 0.95, 1), lambda x: self.open_remote_transfer_selector('remote_transfer_in')))
-                row_tr.add_widget(_modern_action('sync-circle', 'ÉCHANGE', (0.86, 0.44, 0.0, 1), (1, 0.97, 0.90, 1), lambda x: self.open_remote_transfer_selector('remote_exchange')))
+                row_tr.add_widget(_modern_action('package-up', 'ENVOYER STOCK', (0.07, 0.40, 0.82, 1), (0.97, 0.99, 1, 1), lambda x: self.open_remote_transfer_selector('remote_transfer_out')))
+                row_tr.add_widget(_modern_action('package-down', 'RECEVOIR STOCK', (0.04, 0.58, 0.25, 1), (0.94, 0.99, 0.95, 1), lambda x: self.open_remote_transfer_selector('remote_transfer_in')))
                 multi_card.add_widget(row_tr)
 
                 row_ret = MDBoxLayout(orientation='horizontal', spacing=dp(8), adaptive_height=True)
-                row_ret.add_widget(_modern_action('arrow-u-left-top', 'RETOUR CLIENT', (0.82, 0.12, 0.14, 1), (1, 0.94, 0.94, 1), lambda x: self.open_remote_transfer_selector('remote_return_client')))
-                row_ret.add_widget(_modern_action('arrow-u-right-top', 'RETOUR FOURNISSEUR', (0.52, 0.14, 0.68, 1), (0.96, 0.93, 1, 1), lambda x: self.open_remote_transfer_selector('remote_return_supplier')))
+                row_ret.add_widget(_modern_action('arrow-u-left-top', 'RETOUR ENTRANT', (0.82, 0.12, 0.14, 1), (1, 0.94, 0.94, 1), lambda x: self.open_remote_transfer_selector('remote_return_client')))
+                row_ret.add_widget(_modern_action('arrow-u-right-top', 'RETOUR SORTANT', (0.52, 0.14, 0.68, 1), (0.96, 0.93, 1, 1), lambda x: self.open_remote_transfer_selector('remote_return_supplier')))
                 multi_card.add_widget(row_ret)
 
                 multi_card.add_widget(
                     self._ui_card_btn(
-                        'CONSULTER LE STOCK DISTANT',
+                        'STOCK DES MAGASINS',
                         multi_blue,
                         icon='eye-outline',
                         height=46,
@@ -5797,7 +5961,7 @@ class StockApp(MDApp):
                 )
                 multi_card.add_widget(
                     self._ui_card_btn(
-                        'SYNCHRONISER LES ARTICLES',
+                        'UNIFIER PRODUITS & CODES',
                         (0.10, 0.17, 0.30, 1),
                         icon='cloud-sync',
                         height=46,
@@ -6047,6 +6211,316 @@ class StockApp(MDApp):
                 self.filter_admin_stats('auj')
         finally:
             self._updating_dashboard_ui = False
+
+    def open_multi_stores_status_dialog(self, instance=None):
+        import concurrent.futures
+
+        if getattr(self, 'multi_status_dialog', None):
+            try:
+                self.multi_status_dialog.dismiss()
+            except Exception:
+                pass
+            self.multi_status_dialog = None
+
+        cfg = self.store.get('servers_config') if self.store and self.store.exists('servers_config') else {}
+        servers_raw = cfg.get('list', [])
+        active_idx = cfg.get('active_index', 0)
+        valid_entries = [
+            (idx, srv)
+            for idx, srv in enumerate(servers_raw if isinstance(servers_raw, list) else [])
+            if isinstance(srv, dict)
+            and (
+                str(srv.get('local_ip', '')).strip()
+                or str(srv.get('ext_ip', '')).strip()
+                or str(srv.get('name', '')).strip()
+            )
+        ]
+        valid_entries.sort(key=lambda item: (0 if item[0] == active_idx else 1, str(item[1].get('name', '')).lower()))
+
+        self._multi_status_gen = getattr(self, '_multi_status_gen', 0) + 1
+        status_refs = {}
+
+        content = MDBoxLayout(
+            orientation='vertical',
+            spacing=dp(8),
+            size_hint_y=None,
+            height=min(dp(640), Window.height * 0.86),
+            padding=[0, dp(2), 0, 0],
+        )
+
+        top_hdr = MDBoxLayout(orientation='horizontal', size_hint=(1, None), height=dp(36), spacing=dp(8))
+        top_hdr.add_widget(MDLabel(text='État des Magasins', font_style='H6', bold=True, theme_text_color='Primary', valign='center'))
+        btn_ref = self._ui_icon_pill(
+            'refresh',
+            (0.90, 0.95, 1, 1),
+            (0.09, 0.44, 0.84, 1),
+            size_dp=34,
+            radius=10,
+            icon_size='19sp',
+        )
+        top_hdr.add_widget(btn_ref)
+        content.add_widget(top_hdr)
+
+        kpi_row = MDBoxLayout(orientation='horizontal', spacing=dp(8), size_hint=(1, None), height=dp(46))
+        card_on = MDCard(
+            orientation='horizontal',
+            size_hint_x=0.5,
+            radius=[11],
+            elevation=0,
+            md_bg_color=(0.90, 0.98, 0.92, 1),
+            line_color=(0.62, 0.86, 0.68, 1),
+            line_width=1,
+            padding=[dp(12), 0],
+            spacing=dp(6),
+        )
+        card_on.add_widget(MDLabel(text='CONNECTÉS :', halign='left', font_style='Caption', bold=True, theme_text_color='Custom', text_color=(0.04, 0.48, 0.18, 1), valign='middle'))
+        lbl_on_cnt = MDLabel(text='0', halign='right', valign='middle', font_style='H6', bold=True, theme_text_color='Custom', text_color=(0.04, 0.58, 0.22, 1), size_hint_x=None, width=dp(34))
+        card_on.add_widget(lbl_on_cnt)
+
+        card_off = MDCard(
+            orientation='horizontal',
+            size_hint_x=0.5,
+            radius=[11],
+            elevation=0,
+            md_bg_color=(1, 0.93, 0.93, 1),
+            line_color=(0.94, 0.74, 0.74, 1),
+            line_width=1,
+            padding=[dp(12), 0],
+            spacing=dp(6),
+        )
+        card_off.add_widget(MDLabel(text='HORS LIGNE :', halign='left', font_style='Caption', bold=True, theme_text_color='Custom', text_color=(0.74, 0.12, 0.12, 1), valign='middle'))
+        lbl_off_cnt = MDLabel(text='0', halign='right', valign='middle', font_style='H6', bold=True, theme_text_color='Custom', text_color=(0.82, 0.12, 0.12, 1), size_hint_x=None, width=dp(34))
+        card_off.add_widget(lbl_off_cnt)
+        kpi_row.add_widget(card_on)
+        kpi_row.add_widget(card_off)
+        content.add_widget(kpi_row)
+
+        scroll = MDScrollView(size_hint_y=1, bar_width=dp(3))
+        list_layout = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(6), padding=[dp(2), dp(2), dp(2), dp(4)])
+
+        for orig_idx, srv in valid_entries:
+            is_active = orig_idx == active_idx
+            card = MDCard(
+                orientation='horizontal',
+                size_hint_y=None,
+                height=dp(52),
+                padding=[dp(10), 0, dp(10), 0],
+                spacing=dp(9),
+                radius=[12],
+                elevation=0,
+                md_bg_color=(0.92, 0.96, 1, 1) if is_active else (0.985, 0.99, 1, 1),
+                line_color=(0.09, 0.44, 0.84, 0.55) if is_active else (0.87, 0.89, 0.94, 1),
+                line_width=1.3 if is_active else 1,
+            )
+            pill = self._ui_icon_pill('wifi-sync', (0.93, 0.94, 0.97, 1), (0.45, 0.48, 0.55, 1), size_dp=34, radius=10, icon_size='19sp')
+            card.add_widget(pill)
+
+            name_box = MDBoxLayout(orientation='horizontal', size_hint_x=1, spacing=dp(6))
+            lbl_store = MDLabel(
+                text=self.fix_text(srv.get('name', f'Magasin {orig_idx + 1}')),
+                bold=True,
+                font_style='Subtitle2',
+                font_size='14sp',
+                theme_text_color='Primary',
+                font_name='ArabicFont',
+                max_lines=1,
+                shorten=True,
+                shorten_from='right',
+                valign='middle',
+                pos_hint={'center_y': 0.5},
+            )
+            if is_active:
+                lbl_store.size_hint_x = None
+                lbl_store.text_size = (None, None)
+                lbl_store.texture_update()
+                lbl_store.width = min(dp(110), lbl_store.texture_size[0] + dp(2))
+                lbl_store.text_size = (lbl_store.width, dp(22))
+                name_box.add_widget(lbl_store)
+
+                act_badge = MDCard(
+                    size_hint=(None, None),
+                    size=(dp(48), dp(20)),
+                    radius=[7],
+                    elevation=0,
+                    md_bg_color=(0.09, 0.44, 0.84, 1),
+                    pos_hint={'center_y': 0.5},
+                )
+                act_fl = MDFloatLayout()
+                act_fl.add_widget(
+                    MDLabel(
+                        text='ACTIF',
+                        font_name='RobotoBold',
+                        font_size='9.5sp',
+                        halign='center',
+                        valign='middle',
+                        max_lines=1,
+                        shorten=False,
+                        size_hint=(None, None),
+                        size=(dp(48), dp(20)),
+                        text_size=(dp(48), dp(20)),
+                        pos_hint={'center_x': 0.5, 'center_y': 0.5},
+                        theme_text_color='Custom',
+                        text_color=(1, 1, 1, 1),
+                    )
+                )
+                act_badge.add_widget(act_fl)
+                name_box.add_widget(act_badge)
+                name_box.add_widget(MDBoxLayout())
+            else:
+                lbl_store.size_hint_x = 1
+                name_box.add_widget(lbl_store)
+
+            card.add_widget(name_box)
+
+            lbl_st = MDLabel(
+                text='Vérif...',
+                font_style='Caption',
+                font_size='11.5sp',
+                bold=True,
+                theme_text_color='Hint',
+                halign='right',
+                valign='middle',
+                size_hint_x=None,
+                width=dp(96),
+                max_lines=1,
+                shorten=True,
+                pos_hint={'center_y': 0.5},
+            )
+            card.add_widget(lbl_st)
+
+            dot = MDIcon(icon='circle', theme_text_color='Custom', text_color=(0.65, 0.68, 0.74, 1), font_size='12sp', size_hint=(None, None), size=(dp(14), dp(14)), pos_hint={'center_y': 0.5})
+            card.add_widget(dot)
+
+            status_refs[orig_idx] = {'card': card, 'pill': pill, 'lbl': lbl_st, 'dot': dot, 'is_active': is_active, 'state': None}
+            list_layout.add_widget(card)
+
+        scroll.add_widget(list_layout)
+        content.add_widget(scroll)
+        content.add_widget(
+            self._ui_card_btn(
+                'FERMER',
+                (0.92, 0.93, 0.95, 1),
+                text_color=(0.35, 0.35, 0.4, 1),
+                height=42,
+                on_release=lambda x: self.multi_status_dialog.dismiss() if getattr(self, 'multi_status_dialog', None) else None,
+            )
+        )
+
+        self.multi_status_dialog = MDDialog(
+            title='',
+            type='custom',
+            content_cls=content,
+            size_hint=(0.95, None),
+            radius=[18, 18, 18, 18],
+            buttons=[],
+        )
+        self._fit_dialog(self.multi_status_dialog, top_pad=14, side_pad=12, bottom_pad=12, spacer_top=0)
+        self.multi_status_dialog.open()
+
+        def _update_counters():
+            on_c = sum(1 for v in status_refs.values() if v['state'] is True)
+            off_c = sum(1 for v in status_refs.values() if v['state'] is False)
+            lbl_on_cnt.text = str(on_c)
+            lbl_off_cnt.text = str(off_c)
+
+        def _run_probe(x=None):
+            self._multi_status_gen = getattr(self, '_multi_status_gen', 0) + 1
+            cur_gen = self._multi_status_gen
+            btn_ref.disabled = True
+            lbl_on_cnt.text = '...'
+            lbl_off_cnt.text = '...'
+            for ref in status_refs.values():
+                ref['state'] = None
+                ref['pill']._ico.icon = 'wifi-sync'
+                ref['pill']._ico.text_color = (0.45, 0.48, 0.55, 1)
+                if getattr(ref['pill'], '_bg_color_instr', None):
+                    ref['pill']._bg_color_instr.rgba = (0.93, 0.94, 0.97, 1)
+                ref['lbl'].text = 'Vérif...'
+                ref['lbl'].theme_text_color = 'Hint'
+                ref['dot'].text_color = (0.65, 0.68, 0.74, 1)
+
+            def _probe_one(entry):
+                o_idx, s_data = entry
+                if cur_gen != getattr(self, '_multi_status_gen', 0):
+                    return
+                loc_ip = str(s_data.get('local_ip', '') or '').strip()
+                ext_ip = str(s_data.get('ext_ip', '') or '').strip()
+                hdrs = ApiClient.build_headers(pin=s_data.get('pin', ''), extra={'Connection': 'close'})
+                loc_urls = [(u, 'Local', 0) for u in ApiClient.candidate_urls(loc_ip, '', '/api/ping')]
+                ext_urls = [(u, 'Externe', 1) for u in ApiClient.candidate_urls('', ext_ip, '/api/ping')]
+                all_targets = loc_urls + ext_urls
+
+                def _try_url(item):
+                    u, mode_lbl, prio = item
+                    try:
+                        t0 = time.perf_counter()
+                        r = requests.get(u, headers=hdrs, timeout=1.5, verify=False)
+                        if r.status_code == 200:
+                            ms = max(1, int((time.perf_counter() - t0) * 1000))
+                            return prio, ms, mode_lbl
+                    except Exception:
+                        pass
+                    return None
+
+                online = False
+                net_mode = ''
+                ms_val = 0
+                if all_targets:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(all_targets), 4)) as sub_pool:
+                        hits = [res for res in sub_pool.map(_try_url, all_targets) if res is not None]
+                    if hits:
+                        hits.sort(key=lambda h: (h[0], h[1]))
+                        _, ms_val, net_mode = hits[0]
+                        online = True
+
+                def _apply_one(dt):
+                    if cur_gen != getattr(self, '_multi_status_gen', 0):
+                        return
+                    if not getattr(self, 'multi_status_dialog', None) or not self.multi_status_dialog.parent:
+                        return
+                    ref = status_refs.get(o_idx)
+                    if not ref:
+                        return
+                    ref['state'] = online
+                    if online:
+                        ref['pill']._ico.icon = 'wifi'
+                        ref['pill']._ico.text_color = (0.04, 0.62, 0.25, 1)
+                        if getattr(ref['pill'], '_bg_color_instr', None):
+                            ref['pill']._bg_color_instr.rgba = (0.89, 0.98, 0.91, 1)
+                        ref['lbl'].text = f'{net_mode} • {ms_val}ms'
+                        ref['lbl'].theme_text_color = 'Custom'
+                        ref['lbl'].text_color = (0.04, 0.58, 0.22, 1)
+                        ref['dot'].text_color = (0.04, 0.72, 0.26, 1)
+                    else:
+                        ref['pill']._ico.icon = 'wifi-off'
+                        ref['pill']._ico.text_color = (0.82, 0.14, 0.14, 1)
+                        if getattr(ref['pill'], '_bg_color_instr', None):
+                            ref['pill']._bg_color_instr.rgba = (1, 0.92, 0.92, 1)
+                        ref['lbl'].text = 'Hors ligne'
+                        ref['lbl'].theme_text_color = 'Custom'
+                        ref['lbl'].text_color = (0.82, 0.14, 0.14, 1)
+                        ref['dot'].text_color = (0.85, 0.15, 0.15, 1)
+                    _update_counters()
+
+                Clock.schedule_once(_apply_one, 0)
+
+            def _worker():
+                try:
+                    if valid_entries:
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(valid_entries), 6)) as pool:
+                            list(pool.map(_probe_one, valid_entries))
+                finally:
+                    def _done(dt):
+                        if cur_gen == getattr(self, '_multi_status_gen', 0):
+                            btn_ref.disabled = False
+                            _update_counters()
+
+                    Clock.schedule_once(_done, 0)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        btn_ref.bind(on_release=_run_probe)
+        _run_probe()
 
     def check_and_load_stats(self):
         if self.is_server_reachable:
@@ -6513,7 +6987,7 @@ class StockApp(MDApp):
             self.toggle_location()
         elif self.current_mode == 'manage_products':
             self.open_filter_menu(None)
-        elif self.current_mode not in ('request_stock', 'remote_transfer_out', 'remote_transfer_in', 'remote_exchange', 'remote_return_client', 'remote_return_supplier'):
+        elif self.current_mode not in ('request_stock', 'remote_transfer_out', 'remote_transfer_in', 'remote_return_client', 'remote_return_supplier'):
             self.show_entity_selection_dialog(None)
 
     def _build_products_screen(self):
@@ -6707,6 +7181,13 @@ class StockApp(MDApp):
         if not skip_dialog:
             self.cart = []
             self.selected_entity = None
+            self.editing_transaction_key = None
+            self.current_editing_server_id = None
+            self.editing_payment_amount = None
+            self.editing_payment_method = ''
+            self.current_editing_date = None
+            self.original_doc_type = None
+            self.forced_miroir_data = None
         self.selected_location = LOC_STORE
         self.update_cart_button()
 
@@ -6974,14 +7455,11 @@ class StockApp(MDApp):
             return
 
         is_remote = self.current_mode in (
-            'remote_transfer_out', 'remote_transfer_in', 'remote_exchange',
+            'remote_transfer_out', 'remote_transfer_in',
             'remote_return_client', 'remote_return_supplier',
         )
         if is_remote:
-            if (
-                self.current_mode in ('remote_transfer_in', 'remote_return_client')
-                or (self.current_mode == 'remote_exchange' and getattr(self, 'exchange_step', 1) == 2)
-            ):
+            if self.current_mode in ('remote_transfer_in', 'remote_return_client'):
                 base_list = getattr(self, 'remote_filtered_products_in', [])
             else:
                 base_list = getattr(self, 'remote_filtered_products_out', [])
@@ -7059,7 +7537,6 @@ class StockApp(MDApp):
                 'stock_out',
                 'remote_transfer_out',
                 'remote_transfer_in',
-                'remote_exchange',
                 'remote_return_client',
                 'remote_return_supplier',
             )
@@ -7146,13 +7623,13 @@ class StockApp(MDApp):
             self.btn_main_family_filter.text = self.fix_text(category_name)
         self.notify(f'Filtre : {self.fix_text(category_name)}', 'info')
 
-        is_remote = self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange', 'remote_return_client', 'remote_return_supplier')
+        is_remote = self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_return_client', 'remote_return_supplier')
         if self.is_server_reachable and not is_remote:
             cat_param = category_name if category_name not in ('Tout', FAM_ALL) else ''
             self.fetch_products(target_mode=self.current_mode, category_filter=cat_param)
         else:
             if is_remote:
-                if self.current_mode in ('remote_transfer_in', 'remote_return_client') or (self.current_mode == 'remote_exchange' and getattr(self, 'exchange_step', 1) == 2):
+                if self.current_mode in ('remote_transfer_in', 'remote_return_client'):
                     base_list = getattr(self, 'remote_filtered_products_in', [])
                 else:
                     base_list = getattr(self, 'remote_filtered_products_out', [])
@@ -7221,7 +7698,6 @@ class StockApp(MDApp):
             'stock_out',
             'remote_transfer_out',
             'remote_transfer_in',
-            'remote_exchange',
             'remote_return_client',
             'remote_return_supplier',
         )
@@ -7292,7 +7768,7 @@ class StockApp(MDApp):
     def _build_product_rv_rows(self, products_list: list) -> list:
         rv_data = []
         is_sale_or_manage = self.current_mode in ('sale', 'return_sale', 'invoice_sale', 'proforma', 'manage_products')
-        is_transfer = self.current_mode in ('transfer', 'remote_transfer_out', 'remote_transfer_in', 'remote_exchange')
+        is_transfer = self.current_mode in ('transfer', 'remote_transfer_out', 'remote_transfer_in')
         is_request = self.current_mode == 'request_stock'
         is_order_purchase = self.current_mode == 'order_purchase'
         is_stock_io = self.current_mode in ('stock_in', 'stock_out')
@@ -7309,7 +7785,6 @@ class StockApp(MDApp):
             'stock_out',
             'remote_transfer_out',
             'remote_transfer_in',
-            'remote_exchange',
             'remote_return_client',
             'remote_return_supplier',
         )
@@ -7485,11 +7960,16 @@ class StockApp(MDApp):
         if expected_mode is None:
             expected_mode = self.current_mode
         base_list = self.all_products_raw
-        if expected_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange', 'remote_return_client', 'remote_return_supplier'):
-            if expected_mode in ('remote_transfer_in', 'remote_return_client') or (expected_mode == 'remote_exchange' and getattr(self, 'exchange_step', 1) == 2):
+        if expected_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_return_client', 'remote_return_supplier'):
+            if expected_mode in ('remote_transfer_in', 'remote_return_client'):
                 base_list = getattr(self, 'remote_filtered_products_in', [])
             else:
                 base_list = getattr(self, 'remote_filtered_products_out', [])
+
+        cat_name = getattr(self, 'selected_family_filter', FAM_ALL)
+        if cat_name not in ('Tout', FAM_ALL, ''):
+            cat_clean = cat_name.strip()
+            base_list = [p for p in base_list if str(p.get('category', '')).strip() == cat_clean]
 
         hide_unlimited_modes = (
             'request_stock',
@@ -7502,7 +7982,6 @@ class StockApp(MDApp):
             'stock_out',
             'remote_transfer_out',
             'remote_transfer_in',
-            'remote_exchange',
             'remote_return_client',
             'remote_return_supplier',
         )
@@ -8004,8 +8483,6 @@ class StockApp(MDApp):
             return False
         if mode in ('sale', 'invoice_sale', 'return_purchase', 'stock_out', 'remote_transfer_out', 'remote_return_supplier'):
             return True
-        if mode == 'remote_exchange' and getattr(self, 'exchange_step', 1) == 1:
-            return True
         return False
 
     def _find_product_stock_data(self, prod_id, fallback_item=None):
@@ -8050,7 +8527,7 @@ class StockApp(MDApp):
         else:
             if s_store <= UNLIMITED_STOCK_THRESHOLD or s_wh <= UNLIMITED_STOCK_THRESHOLD:
                 return {'allowed': True}
-            if self.current_mode in ('stock_out', 'remote_transfer_out', 'remote_return_supplier', 'remote_exchange'):
+            if self.current_mode in ('stock_out', 'remote_transfer_out', 'remote_return_supplier'):
                 available = s_store
                 location_label = 'Magasin'
                 depot_qty = None
@@ -8333,7 +8810,7 @@ class StockApp(MDApp):
         self.cart = new_cart
 
     def open_add_to_cart_dialog(self, product: dict, mode: str):
-        if mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange', 'remote_return_client', 'remote_return_supplier'):
+        if mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_return_client', 'remote_return_supplier'):
             if not getattr(self, 'is_remote_live_data', False):
                 self.play_sound('error')
                 self.notify('Action bloquée : attente de la synchronisation en direct.', 'error')
@@ -8966,7 +9443,7 @@ class StockApp(MDApp):
             self.sm.transition.direction = 'left'
             self.sm.current = 'cart'
             return
-        if self.current_mode not in ('transfer', 'remote_transfer_out', 'remote_transfer_in', 'remote_exchange', 'remote_return_client', 'remote_return_supplier') and self.selected_entity is None:
+        if self.current_mode not in ('transfer', 'remote_transfer_out', 'remote_transfer_in', 'remote_return_client', 'remote_return_supplier') and self.selected_entity is None:
             self.show_entity_selection_dialog(None, next_action=lambda: self.open_cart_screen(None))
             return
         self.refresh_cart_screen_items()
@@ -9052,7 +9529,6 @@ class StockApp(MDApp):
             'request_stock': (0.09, 0.44, 0.84, 1),
             'remote_transfer_out': (0.4, 0.1, 0.8, 1),
             'remote_transfer_in': (0.4, 0.1, 0.8, 1),
-            'remote_exchange': (0.4, 0.1, 0.8, 1),
             'remote_return_client': (0.4, 0.1, 0.8, 1),
             'remote_return_supplier': (0.4, 0.1, 0.8, 1),
         }
@@ -9065,7 +9541,7 @@ class StockApp(MDApp):
         self.update_location_display()
         hide_loc = self.current_mode in (
             'stock_in', 'stock_out', 'order_purchase', 'request_stock',
-            'remote_transfer_out', 'remote_transfer_in', 'remote_exchange',
+            'remote_transfer_out', 'remote_transfer_in',
             'remote_return_client', 'remote_return_supplier', 'proforma',
         )
         if hasattr(self, 'cart_selectors_bar'):
@@ -9122,7 +9598,7 @@ class StockApp(MDApp):
             self.btn_validate_cart.text = 'ENVOYER LA DEMANDE'
             self.btn_validate_cart.icon = 'send-check'
             self.btn_validate_cart.md_bg_color = (0.09, 0.44, 0.84, 1)
-        elif self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange', 'remote_return_client', 'remote_return_supplier'):
+        elif self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_return_client', 'remote_return_supplier'):
             self.btn_ent_screen.disabled = True
             self.btn_ent_screen.icon = 'store-marker-outline'
             t_name = getattr(self, 'target_remote_server', {}).get('name', '')
@@ -9138,12 +9614,6 @@ class StockApp(MDApp):
             elif self.current_mode == 'remote_return_supplier':
                 self.btn_ent_screen.text = self.fix_text(f'Retour (RF) vers : {t_name}')
                 self.btn_validate_cart.text = 'VALIDER RETOUR FR.'
-            elif getattr(self, 'exchange_step', 1) == 1:
-                self.btn_ent_screen.text = self.fix_text(f'Échange (1/2) -> {t_name}')
-                self.btn_validate_cart.text = 'SUIVANT (ÉTAPE 2)'
-            else:
-                self.btn_ent_screen.text = self.fix_text(f'Échange (2/2) <- {t_name}')
-                self.btn_validate_cart.text = "VALIDER L'ÉCHANGE"
             self.btn_ent_screen.md_bg_color = (0.4, 0.1, 0.8, 1)
             self.btn_validate_cart.icon = 'check-circle-outline'
             self.btn_validate_cart.md_bg_color = (0.4, 0.1, 0.8, 1)
@@ -9222,7 +9692,7 @@ class StockApp(MDApp):
         is_request = self.current_mode == 'request_stock'
         hide_price_ui = self.current_mode in ('transfer', 'stock_in', 'stock_out', 'order_purchase') or is_request
         raw_name = item.get('name', 'Produit')
-        is_virtual = str(raw_name).startswith('Autre Article')
+        is_virtual = ServerProtocol.is_default_product(item) or str(raw_name).startswith('Autre Article')
 
         base_h = 420 if hide_price_ui else 505
         if is_virtual:
@@ -9571,25 +10041,6 @@ class StockApp(MDApp):
 
         if self.current_mode == 'request_stock':
             self.submit_stock_request()
-        elif self.current_mode == 'remote_exchange':
-            if getattr(self, 'exchange_step', 1) == 1:
-                if not self.cart:
-                    self.notify("Le panier d'envoi est vide.", 'error')
-                    return
-                self.exchange_sent_cart = list(self.cart)
-                self.cart = []
-                self.exchange_step = 2
-                self.update_cart_button()
-                self.prod_toolbar.title = self.fix_text(f"Étape 2 : Réception de {self.target_remote_server.get('name', '')}")
-                self.notify('Envoi validé. Sélectionnez les articles reçus.', 'success')
-                if hasattr(self, 'remote_filtered_products_in'):
-                    self.prepare_products_for_rv(self.remote_filtered_products_in)
-                Clock.schedule_once(lambda dt: self.back_to_products(), 0.1)
-            else:
-                if not self.cart and not getattr(self, 'exchange_sent_cart', []):
-                    self.notify('Les paniers sont vides.', 'error')
-                    return
-                self.submit_remote_transfer()
         else:
             self.open_payment_dialog(instance)
 
@@ -9683,9 +10134,6 @@ class StockApp(MDApp):
             title_text, theme_col = "Validation d'envoi", (0.4, 0.1, 0.8, 1)
         elif self.current_mode == 'remote_transfer_in':
             title_text, theme_col = 'Validation de réception', (0.4, 0.1, 0.8, 1)
-        elif self.current_mode == 'remote_exchange':
-            theme_col = (0.4, 0.1, 0.8, 1)
-            title_text = 'Étape 1 : Envoi' if getattr(self, 'exchange_step', 1) == 1 else 'Étape 2 : Réception'
 
         header_box.add_widget(MDLabel(text=title_text, font_style='H6', bold=True, theme_text_color='Primary', valign='center', size_hint_x=1))
         if self.allow_payment_methods:
@@ -9901,7 +10349,7 @@ class StockApp(MDApp):
                 grid.add_widget(key_card)
         content.add_widget(grid)
 
-        btn_valid_text = 'SUIVANT (RÉCEPTION)' if (self.current_mode == 'remote_exchange' and getattr(self, 'exchange_step', 1) == 1) else 'VALIDER'
+        btn_valid_text = 'VALIDER'
         buttons_box = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint_y=None, height=dp(52))
         buttons_box.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.35, height=52, on_release=lambda x: self.pay_dialog.dismiss()))
         buttons_box.add_widget(
@@ -9997,14 +10445,14 @@ class StockApp(MDApp):
             return
 
         if self.current_mode != 'transfer':
-            if paid_amount < total_amount and self.current_mode not in ('remote_exchange', 'remote_transfer_out', 'remote_transfer_in'):
+            if paid_amount < total_amount and self.current_mode not in ('remote_transfer_out', 'remote_transfer_in'):
                 self.is_transaction_in_progress = False
                 if self.pay_dialog:
                     self.pay_dialog.dismiss()
                     self.pay_dialog = None
                 self.show_credit_warning(paid_amount, total_amount, total_amount - paid_amount)
                 return
-            if paid_amount > total_amount and self.current_mode not in ('return_sale', 'return_purchase', 'remote_exchange'):
+            if paid_amount > total_amount and self.current_mode not in ('return_sale', 'return_purchase'):
                 self.is_transaction_in_progress = False
                 if self.pay_dialog:
                     self.pay_dialog.dismiss()
@@ -10026,7 +10474,7 @@ class StockApp(MDApp):
 
         def _trigger(dt):
             self.is_transaction_in_progress = False
-            if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange'):
+            if self.current_mode in ('remote_transfer_out', 'remote_transfer_in'):
                 self.submit_remote_transfer(paid_amount, payment_method)
             else:
                 self.process_transaction(paid_amount, total_amount, method=payment_method)
@@ -10070,7 +10518,7 @@ class StockApp(MDApp):
                 idx = getattr(self, 'current_method_index', 0)
                 if idx < len(self.payment_methods):
                     method = self.payment_methods[idx]['value']
-            if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange'):
+            if self.current_mode in ('remote_transfer_out', 'remote_transfer_in'):
                 self.submit_remote_transfer(paid, method)
             else:
                 self.process_transaction(paid, total, method=method)
@@ -10120,7 +10568,7 @@ class StockApp(MDApp):
                 idx = getattr(self, 'current_method_index', 0)
                 if idx < len(self.payment_methods):
                     method = self.payment_methods[idx]['value']
-            if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange'):
+            if self.current_mode in ('remote_transfer_out', 'remote_transfer_in'):
                 self.submit_remote_transfer(paid, method)
             else:
                 self.process_transaction(paid, total, method=method)
@@ -10134,7 +10582,7 @@ class StockApp(MDApp):
         self.debt_dialog.open()
 
     def process_transaction(self, paid_amount, total_amount, method: str = ''):
-        if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange', 'remote_return_client', 'remote_return_supplier'):
+        if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_return_client', 'remote_return_supplier'):
             self.submit_remote_transfer(paid_amount, method or '')
             return
         if self.is_transaction_in_progress:
@@ -11576,11 +12024,13 @@ class StockApp(MDApp):
 
         card_contact = self._ui_section_card((0.96, 0.98, 1, 1), (0.82, 0.89, 0.97, 1), 'card-account-phone-outline', 'Coordonnées & GPS')
 
+        phone_ref = [None]
+
         def _phone_input_filter(substring, from_undo):
             clean = ''.join(ch for ch in str(substring) if ch in '0123456789+- /()')
             if not clean:
                 return ''
-            cur_len = len(f_phone.get_value()) if 'f_phone' in locals() else 0
+            cur_len = len(phone_ref[0].get_value()) if phone_ref[0] is not None else 0
             remaining = max(0, 50 - cur_len)
             return clean[:remaining]
 
@@ -11591,6 +12041,7 @@ class StockApp(MDApp):
             input_type='tel',
             icon_right='phone',
         )
+        phone_ref[0] = f_phone
         f_address = SmartTextField(text=entity.get('address', '') if is_edit else '', hint_text='Adresse', icon_right='map-marker')
         f_email = SmartTextField(text=entity.get('email', '') if is_edit else '', hint_text='Email', icon_right='email')
         gps_box = MDBoxLayout(orientation='horizontal', spacing=dp(6), adaptive_height=True)
@@ -13366,7 +13817,7 @@ class StockApp(MDApp):
             except Exception:
                 pass
 
-        safe_name = re.sub(r'[\\/:*?"<>|]+', '_', str(file_name_hint or f'{doc_type}_{trans_id}')).strip()
+        safe_name = re.sub(r'[\\/:*?"<>|\r\n\t]+', '_', str(file_name_hint or f'{doc_type}_{trans_id}')).strip()
         if not safe_name:
             safe_name = f'{doc_type}_{trans_id}'
         fname = f'{safe_name}.pdf'
@@ -13389,6 +13840,7 @@ class StockApp(MDApp):
             'uri_str': cached.get('uri', '') if is_downloaded_fresh else '',
             'fname': cached.get('fname', fname) if is_downloaded_fresh else fname,
             'busy': False,
+            'dismissed': False,
         }
 
         content = MDBoxLayout(orientation='vertical', spacing=dp(12), size_hint_y=None, adaptive_height=True, padding=[0, dp(2), 0, dp(2)])
@@ -13466,47 +13918,100 @@ class StockApp(MDApp):
             if not self.is_server_reachable:
                 self.notify('Non connecté au serveur', 'error')
                 return
-            if state_box['busy']:
+            if state_box['busy'] or getattr(self, '_is_downloading_pdf', False):
+                self.notify('Téléchargement déjà en cours...', 'warning')
                 return
             state_box['busy'] = True
+            self._is_downloading_pdf = True
+            btn_primary.disabled = True
+            btn_share.disabled = True
             self.notify('Génération du PDF...', 'info')
-            url = f'{self.api_base}/api/download_pdf?id={trans_id}&type={doc_type}'
 
-            def _on_ok(req, result):
+            safe_tid = urllib.parse.quote(str(trans_id))
+            safe_dtype = urllib.parse.quote(str(doc_type or ''))
+            url = f'{self.api_base}/api/download_pdf?id={safe_tid}&type={safe_dtype}'
+            headers = ApiClient.build_headers()
+
+            def _worker():
+                err_msg = ''
+                err_level = 'error'
+                saved_path = ''
+                saved_uri = None
                 try:
-                    if isinstance(result, dict):
-                        msg = ServerProtocol.translate_server_error_fr(result.get('message', 'Erreur serveur lors de la génération du PDF.'))
-                        self.notify(msg, 'error')
-                        return
-                    if isinstance(result, str):
-                        raw_bytes = result.encode('latin1', errors='ignore')
-                    elif isinstance(result, (bytes, bytearray)):
-                        raw_bytes = bytes(result)
-                    else:
-                        self.notify('Réponse PDF invalide du serveur.', 'error')
-                        return
-                    if not raw_bytes.startswith(b'%PDF'):
-                        self.notify("Le fichier reçu du serveur n'est pas un PDF valide.", 'error')
-                        return
+                    with requests.get(
+                        url,
+                        headers=headers,
+                        stream=True,
+                        timeout=(10, 45),
+                        verify=False,
+                    ) as response:
+                        if response.status_code == 200:
+                            ctype = str(response.headers.get('Content-Type', '') or '').lower()
+                            if 'application/json' in ctype:
+                                try:
+                                    err_json = response.json()
+                                    raw_err = err_json.get('message') or err_json.get('error') or ''
+                                except Exception:
+                                    raw_err = ''
+                                err_msg = ServerProtocol.translate_server_error_fr(
+                                    raw_err or 'Erreur serveur lors de la génération du PDF.'
+                                )
+                            else:
+                                buf = bytearray()
+                                for chunk in response.iter_content(chunk_size=8192):
+                                    if chunk:
+                                        buf.extend(chunk)
+                                raw_bytes = bytes(buf)
+                                if not raw_bytes.startswith(b'%PDF'):
+                                    err_msg = "Le fichier reçu du serveur n'est pas un PDF valide."
+                                else:
+                                    saved_path, saved_uri = self._save_bytes_to_downloads(fname, raw_bytes, 'application/pdf')
+                        else:
+                            raw_err = ''
+                            try:
+                                err_json = response.json()
+                                if isinstance(err_json, dict):
+                                    raw_err = err_json.get('message') or err_json.get('error') or ''
+                            except Exception:
+                                pass
+                            if raw_err:
+                                err_msg = ServerProtocol.translate_server_error_fr(raw_err)
+                            elif response.status_code == 403:
+                                err_msg = 'Accès refusé : Code PIN serveur invalide.'
+                            elif response.status_code == 401:
+                                err_msg = 'Authentification requise ou refusée.'
+                            elif response.status_code == 404:
+                                err_msg = 'Document introuvable sur le serveur.'
+                                err_level = 'warning'
+                            else:
+                                err_msg = f'Erreur serveur ({response.status_code})'
+                except requests.exceptions.Timeout:
+                    err_msg = "Délai d'attente dépassé lors du téléchargement."
+                except requests.exceptions.ConnectionError:
+                    err_msg = 'Serveur inaccessible ou connexion interrompue.'
+                except Exception as exc:
+                    err_msg = f'Erreur sauvegarde : {exc}'
 
-                    saved_path, saved_uri = self._save_bytes_to_downloads(fname, raw_bytes, 'application/pdf')
+                def _finish_ui(dt):
+                    self._is_downloading_pdf = False
+                    state_box['busy'] = False
+                    btn_primary.disabled = False
+                    btn_share.disabled = False
+                    if err_msg:
+                        self.notify(err_msg, err_level)
+                        return
                     _mark_downloaded(fname, saved_path, saved_uri)
                     self.notify(f'PDF enregistré : {fname}', 'success')
+                    if state_box['dismissed']:
+                        return
                     if then_action == 'share':
                         self._share_or_open_exported_file(saved_path, saved_uri, 'application/pdf', action='share')
                     elif then_action == 'view':
                         self._share_or_open_exported_file(saved_path, saved_uri, 'application/pdf', action='view')
-                except Exception as exc:
-                    self.notify(f'Erreur sauvegarde : {exc}', 'error')
-                finally:
-                    state_box['busy'] = False
 
-            def _on_fail(req, err):
-                state_box['busy'] = False
-                _, msg = ApiClient.extract_error_message(req, err)
-                self.notify(msg, 'error')
+                Clock.schedule_once(_finish_ui, 0)
 
-            UrlRequest(url, on_success=_on_ok, on_failure=_on_fail, on_error=_on_fail, timeout=15)
+            threading.Thread(target=_worker, daemon=True).start()
 
         def _on_primary_tap(*args):
             if state_box['busy']:
@@ -13550,6 +14055,7 @@ class StockApp(MDApp):
             size_hint=(0.94, None),
             buttons=[],
         )
+        self.smart_pdf_dialog.bind(on_dismiss=lambda *_: state_box.__setitem__('dismissed', True))
         self._fit_dialog(self.smart_pdf_dialog, top_pad=16, side_pad=14, bottom_pad=14, spacer_top=0)
         self.smart_pdf_dialog.open()
 
@@ -13635,7 +14141,7 @@ class StockApp(MDApp):
         mode = mode_map.get(prefix)
         is_sale_mode = mode in ('sale', 'return_sale', 'invoice_sale', 'proforma', 'stock_out')
 
-        ent_pool = self.all_clients if is_sale_mode else self.all_suppliers
+        ent_pool = (self.all_clients if is_sale_mode else self.all_suppliers) if mode else (self.all_clients + self.all_suppliers)
         found_entity = None
         if search_id:
             found_entity = next((e for e in ent_pool if str(e.get('id')) == str(search_id)), None)
@@ -13653,7 +14159,7 @@ class StockApp(MDApp):
             self.editing_transaction_key = 'SERVER_EDIT_MODE'
             self.current_editing_server_id = header_data['id']
             self.selected_entity = found_entity or {'id': search_id, 'name': search_name or 'Tiers'}
-            self.show_simple_payment_dialog(amount=abs(amount))
+            self.show_simple_payment_dialog(amount=-amount)
             return
 
         self.open_mode(mode, skip_dialog=True)
@@ -13707,20 +14213,19 @@ class StockApp(MDApp):
         active_index = data.get('active_index', 0)
 
         meta = {
-            'remote_transfer_out': ('Envoyer vers (Destination)', (0.8, 0.1, 0.1, 1), (1, 0.92, 0.92, 1)),
-            'remote_transfer_in': ('Recevoir de (Source)', (0.04, 0.58, 0.22, 1), (0.91, 0.98, 0.93, 1)),
-            'remote_exchange': ('Échanger avec (Magasin)', (0.88, 0.45, 0, 1), (1, 0.96, 0.88, 1)),
-            'remote_return_client': ('Retour Client (Depuis Magasin)', (0.85, 0.08, 0.08, 1), (1, 0.90, 0.90, 1)),
-            'remote_return_supplier': ('Retour Fournisseur (Vers Magasin)', (0.75, 0.1, 0.48, 1), (1, 0.90, 0.96, 1)),
-            'remote_history': ('Historique des Transferts', (0.4, 0.2, 0.65, 1), (0.95, 0.92, 1, 1)),
-            'remote_stock_view': ('Consulter Stock (Magasin)', (0.09, 0.44, 0.84, 1), (0.91, 0.95, 1, 1)),
+            'remote_transfer_out': ('Envoyer Stock -> Magasin', (0.07, 0.40, 0.82, 1), (0.93, 0.96, 1, 1)),
+            'remote_transfer_in': ('Recevoir Stock <- Magasin', (0.04, 0.58, 0.22, 1), (0.91, 0.98, 0.93, 1)),
+            'remote_return_client': ('Retour Entrant <- Magasin', (0.85, 0.08, 0.08, 1), (1, 0.90, 0.90, 1)),
+            'remote_return_supplier': ('Retour Sortant -> Magasin', (0.52, 0.14, 0.68, 1), (0.96, 0.93, 1, 1)),
+            'remote_history': ('Suivi Miroir des Transferts', (0.4, 0.2, 0.65, 1), (0.95, 0.92, 1, 1)),
+            'remote_stock_view': ('Stock des Magasins', (0.09, 0.44, 0.84, 1), (0.91, 0.95, 1, 1)),
         }
         dialog_title, theme_color, bg_color = meta.get(mode_transfert, meta['remote_transfer_out'])
 
         current_name = servers[active_index].get('name', 'Magasin Principal') if active_index < len(servers) else 'Magasin Principal'
         remote_servers = sorted([(i, srv) for i, srv in enumerate(servers) if i != active_index], key=lambda it: str(it[1].get('name', '')).lower())
 
-        content = MDBoxLayout(orientation='vertical', size_hint_y=None, height=min(dp(540), Window.height * 0.78), spacing=dp(10), padding=[0, dp(2), 0, 0])
+        content = MDBoxLayout(orientation='vertical', size_hint_y=None, height=min(dp(630), Window.height * 0.86), spacing=dp(8), padding=[0, dp(2), 0, 0])
 
         def _trigger_refresh(x=None):
             if getattr(self, 'is_refreshing_transfer', False):
@@ -13728,39 +14233,39 @@ class StockApp(MDApp):
             self.is_refreshing_transfer = True
             if hasattr(self, 'btn_refresh_transfer'):
                 self.btn_refresh_transfer.disabled = True
-            for idx, lbl in self.remote_servers_debts_labels.items():
+            for idx, lbl in self.remote_servers_status_labels.items():
                 lbl.text = 'Recherche...'
                 lbl.text_color = (0.5, 0.5, 0.5, 1)
                 if idx in self.ping_icons:
                     self.ping_icons[idx].text_color = (0.5, 0.5, 0.5, 1)
             self._ping_remote_servers_async(remote_servers)
 
-        header_card = MDCard(orientation='horizontal', padding=[dp(12), dp(8), dp(6), dp(8)], spacing=dp(10), size_hint_y=None, height=dp(56), md_bg_color=bg_color, line_color=(theme_color[0], theme_color[1], theme_color[2], 0.25), line_width=1, radius=[12], elevation=0)
-        header_card.add_widget(self._ui_icon_pill('store-check', (1, 1, 1, 0.85), theme_color, size_dp=38, radius=10, icon_size='22sp'))
-        header_card.add_widget(MDLabel(text=self.fix_text(current_name), bold=True, pos_hint={'center_y': 0.5}, theme_text_color='Custom', text_color=theme_color))
-        self.btn_refresh_transfer = self._ui_icon_pill('refresh', (1, 1, 1, 0.85), self.theme_cls.primary_color, on_release=_trigger_refresh, size_dp=36, radius=10, icon_size='20sp')
+        header_card = MDCard(orientation='horizontal', padding=[dp(12), dp(4), dp(6), dp(4)], spacing=dp(10), size_hint_y=None, height=dp(46), md_bg_color=bg_color, line_color=(theme_color[0], theme_color[1], theme_color[2], 0.25), line_width=1, radius=[11], elevation=0)
+        header_card.add_widget(self._ui_icon_pill('store-check', (1, 1, 1, 0.85), theme_color, size_dp=32, radius=9, icon_size='19sp'))
+        header_card.add_widget(MDLabel(text=self.fix_text(current_name), bold=True, font_size='14.5sp', pos_hint={'center_y': 0.5}, theme_text_color='Custom', text_color=theme_color))
+        self.btn_refresh_transfer = self._ui_icon_pill('refresh', (1, 1, 1, 0.85), self.theme_cls.primary_color, on_release=_trigger_refresh, size_dp=32, radius=9, icon_size='18sp')
         header_card.add_widget(self.btn_refresh_transfer)
         content.add_widget(header_card)
 
         scroll = MDScrollView(size_hint_y=1, bar_width=dp(3))
-        list_layout = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(6), padding=[dp(2), dp(2), dp(2), dp(4)])
+        list_layout = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(7), padding=[dp(2), dp(2), dp(2), dp(4)])
         self.ping_icons = {}
         self.remote_servers_status = {}
         self.remote_servers_urls = {}
-        self.remote_servers_debts_labels = {}
+        self.remote_servers_status_labels = {}
 
         for i, srv in remote_servers:
             display_name = srv.get('name', 'Magasin Inconnu')
             card = MDCard(
                 orientation='horizontal',
                 size_hint_y=None,
-                height=dp(60),
-                padding=[dp(10), dp(6)],
-                spacing=dp(8),
+                height=dp(54),
+                padding=[dp(12), 0, dp(12), 0],
+                spacing=dp(10),
                 radius=[12],
                 elevation=0,
-                md_bg_color=(1, 1, 1, 1),
-                line_color=(0.89, 0.91, 0.94, 1),
+                md_bg_color=(0.985, 0.99, 1, 1),
+                line_color=(0.87, 0.89, 0.94, 1),
                 line_width=1,
                 ripple_behavior=True,
             )
@@ -13779,13 +14284,13 @@ class StockApp(MDApp):
                     )
 
             card.bind(on_release=_on_item_click)
-            icon = MDIcon(icon='circle', theme_text_color='Custom', text_color=(0.5, 0.5, 0.5, 1), font_size='16sp', pos_hint={'center_y': 0.5}, size_hint_x=None, width=dp(24))
+            icon = MDIcon(icon='circle', theme_text_color='Custom', text_color=(0.5, 0.5, 0.5, 1), font_size='15sp', pos_hint={'center_y': 0.5}, size_hint_x=None, width=dp(20))
             self.ping_icons[i] = icon
             card.add_widget(icon)
-            card.add_widget(MDLabel(text=self.fix_text(display_name), bold=True, font_style='Subtitle2', theme_text_color='Primary', pos_hint={'center_y': 0.5}, size_hint_x=0.48))
-            lbl_debt = MDLabel(text='Recherche...', font_style='Caption', bold=True, theme_text_color='Custom', text_color=(0.5, 0.5, 0.5, 1), halign='right', pos_hint={'center_y': 0.5}, size_hint_x=0.52)
-            self.remote_servers_debts_labels[i] = lbl_debt
-            card.add_widget(lbl_debt)
+            card.add_widget(MDLabel(text=self.fix_text(display_name), bold=True, font_style='Subtitle2', font_size='14.5sp', max_lines=1, shorten=True, theme_text_color='Primary', pos_hint={'center_y': 0.5}, size_hint_x=0.64))
+            lbl_status = MDLabel(text='Recherche...', font_style='Caption', font_size='12sp', bold=True, theme_text_color='Custom', text_color=(0.5, 0.5, 0.5, 1), halign='right', pos_hint={'center_y': 0.5}, size_hint_x=0.36)
+            self.remote_servers_status_labels[i] = lbl_status
+            card.add_widget(lbl_status)
             self.remote_servers_status[i] = False
             list_layout.add_widget(card)
 
@@ -13794,7 +14299,7 @@ class StockApp(MDApp):
 
         scroll.add_widget(list_layout)
         content.add_widget(scroll)
-        content.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), height=46, on_release=lambda x: self.remote_transfer_dialog.dismiss()))
+        content.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), height=44, on_release=lambda x: self.remote_transfer_dialog.dismiss()))
 
         self.remote_transfer_dialog = MDDialog(
             title=dialog_title,
@@ -13804,7 +14309,7 @@ class StockApp(MDApp):
             radius=[18, 18, 18, 18],
             buttons=[],
         )
-        self._fit_dialog(self.remote_transfer_dialog)
+        self._fit_dialog(self.remote_transfer_dialog, top_pad=14, side_pad=12, bottom_pad=12, spacer_top=4)
         self.remote_transfer_dialog.open()
         _trigger_refresh()
 
@@ -13818,9 +14323,9 @@ class StockApp(MDApp):
             self.is_refreshing_transfer = False
             if hasattr(self, 'btn_refresh_transfer'):
                 self.btn_refresh_transfer.disabled = False
-            for idx, lbl in getattr(self, 'remote_servers_debts_labels', {}).items():
+            for idx, lbl in getattr(self, 'remote_servers_status_labels', {}).items():
                 if lbl.text == 'Recherche...':
-                    self._update_remote_server_ui(idx, False, '', 0.0)
+                    self._update_remote_server_ui(idx, False, '')
 
         self.transfer_failsafe_event = Clock.schedule_once(_force_unlock, 4.0)
 
@@ -13839,21 +14344,10 @@ class StockApp(MDApp):
                     break
             except Exception:
                 continue
+        Clock.schedule_once(lambda dt: self._handle_transfer_ping_result(i, is_online, working_url), 0)
 
-        debt_val = 0.0
-        if is_online and working_url:
-            try:
-                today_str = datetime.now().strftime('%Y-%m-%d')
-                base_url = working_url.replace('/api/submit_order', '')
-                res_stats = requests.get(f'{base_url}/api/admin_stats?start_date={today_str}&end_date={today_str}', headers=headers, timeout=2.0, verify=False)
-                if res_stats.status_code == 200:
-                    debt_val = float(res_stats.json().get('data', {}).get('supplier_debts', 0) or 0)
-            except Exception:
-                pass
-        Clock.schedule_once(lambda dt: self._handle_transfer_ping_result(i, is_online, working_url, debt_val), 0)
-
-    def _handle_transfer_ping_result(self, index: int, is_online: bool, working_url: str, debt_val: float):
-        self._update_remote_server_ui(index, is_online, working_url, debt_val)
+    def _handle_transfer_ping_result(self, index: int, is_online: bool, working_url: str):
+        self._update_remote_server_ui(index, is_online, working_url)
         self.transfer_stores_done = getattr(self, 'transfer_stores_done', 0) + 1
         if self.transfer_stores_done >= getattr(self, 'transfer_stores_total', 0):
             self.is_refreshing_transfer = False
@@ -13863,19 +14357,19 @@ class StockApp(MDApp):
                 self.transfer_failsafe_event.cancel()
 
     @mainthread
-    def _update_remote_server_ui(self, index: int, is_online: bool, working_url: str, debt_val: float):
+    def _update_remote_server_ui(self, index: int, is_online: bool, working_url: str):
         if not getattr(self, 'remote_transfer_dialog', None):
             return
         icon = self.ping_icons.get(index)
-        lbl = self.remote_servers_debts_labels.get(index)
+        lbl = self.remote_servers_status_labels.get(index)
         if not icon or not lbl:
             return
         self.remote_servers_status[index] = is_online
         if is_online:
             self.remote_servers_urls[index] = working_url
             icon.text_color = (0, 0.75, 0.25, 1)
-            lbl.text = FinancialEngine.format_money(debt_val)
-            lbl.text_color = (0.82, 0.12, 0.12, 1)
+            lbl.text = 'En ligne'
+            lbl.text_color = (0.04, 0.62, 0.25, 1)
         else:
             self.remote_servers_urls[index] = ''
             icon.text_color = (0.82, 0.12, 0.12, 1)
@@ -13895,8 +14389,6 @@ class StockApp(MDApp):
 
         self.target_remote_server = target_server
         self.target_remote_url = working_url
-        self.exchange_step = 1
-        self.exchange_sent_cart = []
         self.current_mode = mode_transfert
         self.cart = []
         self.selected_entity = {'id': None, 'name': target_server.get('name', 'Magasin Distant')}
@@ -13904,11 +14396,10 @@ class StockApp(MDApp):
 
         t_name = target_server.get('name', '')
         title_map = {
-            'remote_transfer_out': f'Envoi vers : {t_name}',
-            'remote_transfer_in': f'Réception de : {t_name}',
-            'remote_exchange': f'Étape 1 : Envoi vers {t_name}',
-            'remote_return_client': f'Retour Client : {t_name}',
-            'remote_return_supplier': f'Retour Fourn. : {t_name}',
+            'remote_transfer_out': f'Envoyer stock -> {t_name}',
+            'remote_transfer_in': f'Recevoir stock <- {t_name}',
+            'remote_return_client': f'Retour entrant <- {t_name}',
+            'remote_return_supplier': f'Retour sortant -> {t_name}',
         }
         self.prod_toolbar.title = self.fix_text(title_map.get(mode_transfert, 'Opération'))
         self.prod_toolbar.subtitle = self.fix_text(f'Magasin cible : {t_name}')
@@ -14015,7 +14506,7 @@ class StockApp(MDApp):
     def submit_remote_transfer(self, paid_amount=0.0, payment_method: str = ''):
         if self.is_transaction_in_progress:
             return
-        if not self.cart and not getattr(self, 'exchange_sent_cart', []):
+        if not self.cart:
             self.notify('Le panier est vide !', 'error')
             return
         if getattr(self, 'pay_dialog', None):
@@ -14088,10 +14579,14 @@ class StockApp(MDApp):
         def _pair_id():
             return f'[ID:TR-{int(time.time())}-{random.randint(1000, 9999)}]'
 
-        def _build_payload(doc_type, notes, items, entity_name, loc=LOC_STORE, is_exchange=False):
+        def _build_payload(doc_type, notes, items, entity_name, loc=LOC_STORE):
             ht, _ = FinancialEngine.calculate_cart_totals(items, False)
-            final_paid = ht if is_exchange else paid_dec
-            final_method = ServerProtocol.PAY_CASH if is_exchange else (payment_method or ServerProtocol.PAY_CASH)
+            if doc_type == DOC_BS:
+                final_paid = Decimal('0.00')
+                final_method = ''
+            else:
+                final_paid = paid_dec
+                final_method = payment_method or ServerProtocol.PAY_CASH
             return {
                 'doc_type': doc_type,
                 'items': items,
@@ -14126,19 +14621,6 @@ class StockApp(MDApp):
                 pid = _pair_id()
                 local_payloads.append(_build_payload(DOC_BA, f'Réception depuis: {target_name} {pid}', il, target_name, self.selected_location))
                 remote_payloads.append(_build_payload(DOC_BS, f'Envoi auto vers: {local_name} {pid}', ir, local_name, LOC_STORE))
-        elif self.current_mode == 'remote_exchange':
-            sent_cart = getattr(self, 'exchange_sent_cart', [])
-            iol, ior = _build_items(sent_cart, False), _build_items(sent_cart, True)
-            iil, iir = _build_items(self.cart, False), _build_items(self.cart, True)
-            if not validation_error:
-                if iol:
-                    pid1 = _pair_id()
-                    local_payloads.append(_build_payload(DOC_BS, f'Échange Sortie vers: {target_name} {pid1}', iol, target_name, self.selected_location, True))
-                    remote_payloads.append(_build_payload(DOC_BA, f'Échange Entrée auto depuis: {local_name} {pid1}', ior, local_name, LOC_STORE, True))
-                if iil:
-                    pid2 = _pair_id()
-                    local_payloads.append(_build_payload(DOC_BA, f'Échange Entrée depuis: {target_name} {pid2}', iil, target_name, self.selected_location, True))
-                    remote_payloads.append(_build_payload(DOC_BS, f'Échange Sortie auto vers: {local_name} {pid2}', iir, local_name, LOC_STORE, True))
         elif self.current_mode == 'remote_return_client':
             il, ir = _build_items(self.cart, False), _build_items(self.cart, True)
             if not validation_error:
@@ -14235,7 +14717,6 @@ class StockApp(MDApp):
                 self.is_transaction_in_progress = False
                 self.notify(f'Transfert exact : {total_sent} article(s)', 'success')
                 self.cart = []
-                self.exchange_sent_cart = []
                 self.update_cart_button()
                 self.go_back()
 
@@ -15334,433 +15815,6 @@ class StockApp(MDApp):
 
         threading.Thread(target=_worker, daemon=True).start()
 
-        def _render(rv_rows: list, pairs_to_verify: list):
-            if gen != getattr(self, '_split_fetch_gen', 0):
-                return
-            if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
-                return
-            if not rv_rows:
-                if getattr(self, 'lbl_split_status', None):
-                    self.lbl_split_status.text = 'Aucun transfert trouvé.'
-                    self.lbl_split_status.height = dp(34)
-                    self.lbl_split_status.opacity = 1
-                if getattr(self, 'rv_split_history', None):
-                    self._preserve_rv_scroll_on_append(self.rv_split_history, [], reset=True)
-                return
-
-            if getattr(self, 'lbl_split_status', None):
-                self.lbl_split_status.text = ''
-                self.lbl_split_status.height = 0
-                self.lbl_split_status.opacity = 0
-            if getattr(self, 'rv_split_history', None):
-                self._preserve_rv_scroll_on_append(self.rv_split_history, rv_rows, reset=True)
-            _start_background_verify(rv_rows, pairs_to_verify)
-
-        def _worker():
-            def _get_hist(url: str, pin: str):
-                try:
-                    r = requests.get(url, headers=ApiClient.build_headers(pin), timeout=15, verify=False)
-                    if r.status_code == 200:
-                        data = r.json()
-                        return data if isinstance(data, list) else []
-                except Exception:
-                    pass
-                return []
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
-                fut_loc = ex.submit(_get_hist, local_url, self.local_pin)
-                fut_rem = ex.submit(_get_hist, remote_url, self.remote_pin)
-                loc_data = fut_loc.result()
-                rem_data = fut_rem.result()
-
-            if gen != getattr(self, '_split_fetch_gen', 0):
-                return
-
-            def _doc_code(it: dict) -> str:
-                return str(it.get('desc', '')).strip()[:2].upper()
-
-            def _belongs(it: dict, target: str) -> bool:
-                if _doc_code(it) not in (DOC_BS, DOC_BA, DOC_RC, DOC_RF):
-                    return False
-                ent = str(it.get('entity', '')).lower().strip()
-                tgt = target.lower().strip()
-                if ent == tgt:
-                    return True
-                txt = f"{it.get('desc', '')} {it.get('notes', '')}".lower()
-                return bool(re.search(rf'(?:vers|depuis|de):\s*{re.escape(tgt)}(?:\s|$| \[id:tr-)', txt))
-
-            def _sync_id(it: dict):
-                for fld in ('sync_id', 'notes', 'desc'):
-                    m = re.search(r'\[ID:(.*?)\]', str(it.get(fld, '') or ''))
-                    if m:
-                        return m.group(1).strip()
-                return None
-
-            def _parse_ts(it: dict):
-                raw = str(it.get('time', '') or '').strip()[:19]
-                for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
-                    try:
-                        return datetime.strptime(raw, fmt)
-                    except Exception:
-                        continue
-                return None
-
-            def _abs_amt(it: dict) -> float:
-                try:
-                    return abs(float(it.get('amount', 0) or 0))
-                except Exception:
-                    return 0.0
-
-            loc_f = [i for i in loc_data if _belongs(i, self.remote_name)]
-            rem_f = [i for i in rem_data if _belongs(i, self.local_name)]
-            mirror_type = {DOC_BS: DOC_BA, DOC_BA: DOC_BS, DOC_RC: DOC_RF, DOC_RF: DOC_RC}
-
-            rem_meta = [
-                {
-                    'item': r,
-                    'uid': idx,
-                    'type': _doc_code(r),
-                    'sid': _sync_id(r),
-                    'ts': _parse_ts(r),
-                    'amt': _abs_amt(r),
-                }
-                for idx, r in enumerate(rem_f)
-            ]
-            rem_by_sid = {}
-            rem_by_type = {}
-            for rm in rem_meta:
-                if rm['sid']:
-                    rem_by_sid.setdefault(rm['sid'], []).append(rm)
-                rem_by_type.setdefault(rm['type'], []).append(rm)
-
-            matched_rem_uids = set()
-            matched_loc_indices = set()
-            pair_map = {}
-
-            for l_idx, loc_it in enumerate(loc_f):
-                l_sid = _sync_id(loc_it)
-                l_type = _doc_code(loc_it)
-                tgt_t = mirror_type.get(l_type, '')
-                if not l_sid:
-                    continue
-                for rm in rem_by_sid.get(l_sid, []):
-                    if rm['uid'] not in matched_rem_uids and rm['type'] == tgt_t:
-                        matched_rem_uids.add(rm['uid'])
-                        matched_loc_indices.add(l_idx)
-                        pair_map[l_idx] = rm['item']
-                        break
-
-            for l_idx, loc_it in enumerate(loc_f):
-                if l_idx in matched_loc_indices:
-                    continue
-                l_type = _doc_code(loc_it)
-                tgt_t = mirror_type.get(l_type, '')
-                l_ts = _parse_ts(loc_it)
-                l_amt = _abs_amt(loc_it)
-
-                best_rm = None
-                best_score = None
-                for rm in rem_by_type.get(tgt_t, []):
-                    if rm['uid'] in matched_rem_uids:
-                        continue
-                    r_ts = rm['ts']
-                    r_amt = rm['amt']
-                    dt_sec = abs((r_ts - l_ts).total_seconds()) if (l_ts and r_ts) else 999999.0
-
-                    both_positive = l_amt > 0.01 and r_amt > 0.01
-                    same_amt = abs(r_amt - l_amt) < 0.5
-                    is_bs_zero_pair = l_type in (DOC_BS, DOC_BA) and (l_amt <= 0.01 or r_amt <= 0.01)
-
-                    if both_positive:
-                        if not same_amt:
-                            continue
-                        score = (0, dt_sec)
-                    elif is_bs_zero_pair:
-                        if dt_sec > 300.0:
-                            continue
-                        score = (1, dt_sec)
-                    else:
-                        if dt_sec > 300.0:
-                            continue
-                        score = (2, dt_sec)
-
-                    if best_score is None or score < best_score:
-                        best_score = score
-                        best_rm = rm
-
-                if best_rm is not None:
-                    matched_rem_uids.add(best_rm['uid'])
-                    matched_loc_indices.add(l_idx)
-                    pair_map[l_idx] = best_rm['item']
-
-            pairs = [(loc_it, pair_map.get(l_idx)) for l_idx, loc_it in enumerate(loc_f)]
-            for rm in rem_meta:
-                if rm['uid'] not in matched_rem_uids:
-                    pairs.append((None, rm['item']))
-
-            pairs.sort(key=lambda p: str((p[0] or p[1]).get('time', '')), reverse=True)
-
-            def _side_dict(item, is_local: bool, fallback_item=None, is_missing_local: bool = False, verify_state=None, counterpart_item=None) -> dict:
-                if not item:
-                    return {
-                        'is_missing': True,
-                        'source_item': fallback_item,
-                        'is_missing_local': is_missing_local,
-                    }
-                dt_code = _doc_code(item)
-                bg_c, txt_c, lbl_doc = styles.get(dt_code, ((1, 1, 1, 1), (0.2, 0.2, 0.2, 1), dt_code))
-                amt = abs(FinancialEngine.to_decimal(item.get('amount', 0)))
-                return {
-                    'is_missing': False,
-                    'item': item,
-                    'counterpart_item': counterpart_item,
-                    'is_local': is_local,
-                    'remote_base': clean_remote_base,
-                    'remote_pin': self.remote_pin,
-                    'bg_color': bg_c,
-                    'txt_color': txt_c,
-                    'lbl_doc': lbl_doc,
-                    'ref': str(item.get('desc', '')).split(' ')[0],
-                    'amt_text': FinancialEngine.format_money(amt),
-                    'time_str': str(item.get('time', ''))[:16],
-                    'verify_state': verify_state,
-                }
-
-            now_ts = time.time()
-            rv_rows = []
-            pairs_to_verify = []
-            for r_idx, (loc_it, rem_it) in enumerate(pairs):
-                v_state = None
-                if loc_it and rem_it:
-                    c_key = _pair_cache_key(loc_it, rem_it)
-                    cached = self._split_verify_cache.get(c_key)
-                    if cached and (now_ts - cached[1]) < 20.0:
-                        v_state = cached[0]
-                    else:
-                        v_state = 'checking'
-                        pairs_to_verify.append((r_idx, loc_it, rem_it, c_key))
-                rv_rows.append({
-                    'left_data': _side_dict(loc_it, True, fallback_item=rem_it, is_missing_local=True, verify_state=v_state, counterpart_item=rem_it),
-                    'right_data': _side_dict(rem_it, False, fallback_item=loc_it, is_missing_local=False, verify_state=v_state, counterpart_item=loc_it),
-                })
-
-            Clock.schedule_once(lambda dt: _render(rv_rows, pairs_to_verify), 0)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-        def _render(rv_rows: list, pairs_to_verify: list):
-            if gen != getattr(self, '_split_fetch_gen', 0):
-                return
-            if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
-                return
-            if not rv_rows:
-                if getattr(self, 'lbl_split_status', None):
-                    self.lbl_split_status.text = 'Aucun transfert trouvé.'
-                    self.lbl_split_status.height = dp(34)
-                    self.lbl_split_status.opacity = 1
-                if getattr(self, 'rv_split_history', None):
-                    self._preserve_rv_scroll_on_append(self.rv_split_history, [], reset=True)
-                return
-
-            if getattr(self, 'lbl_split_status', None):
-                self.lbl_split_status.text = ''
-                self.lbl_split_status.height = 0
-                self.lbl_split_status.opacity = 0
-            if getattr(self, 'rv_split_history', None):
-                self._preserve_rv_scroll_on_append(self.rv_split_history, rv_rows, reset=True)
-            _start_background_verify(rv_rows, pairs_to_verify)
-
-        def _worker():
-            def _get_hist(url: str, pin: str):
-                try:
-                    r = requests.get(url, headers=ApiClient.build_headers(pin), timeout=15, verify=False)
-                    if r.status_code == 200:
-                        data = r.json()
-                        return data if isinstance(data, list) else []
-                except Exception:
-                    pass
-                return []
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
-                fut_loc = ex.submit(_get_hist, local_url, self.local_pin)
-                fut_rem = ex.submit(_get_hist, remote_url, self.remote_pin)
-                loc_data = fut_loc.result()
-                rem_data = fut_rem.result()
-
-            if gen != getattr(self, '_split_fetch_gen', 0):
-                return
-
-            def _doc_code(it: dict) -> str:
-                return str(it.get('desc', '')).strip()[:2].upper()
-
-            def _belongs(it: dict, target: str) -> bool:
-                if _doc_code(it) not in (DOC_BS, DOC_BA, DOC_RC, DOC_RF):
-                    return False
-                ent = str(it.get('entity', '')).lower().strip()
-                tgt = target.lower().strip()
-                if ent == tgt:
-                    return True
-                txt = f"{it.get('desc', '')} {it.get('notes', '')}".lower()
-                return bool(re.search(rf'(?:vers|depuis|de):\s*{re.escape(tgt)}(?:\s|$| \[id:tr-)', txt))
-
-            def _sync_id(it: dict):
-                for fld in ('sync_id', 'notes', 'desc'):
-                    m = re.search(r'\[ID:(.*?)\]', str(it.get(fld, '') or ''))
-                    if m:
-                        return m.group(1).strip()
-                return None
-
-            def _parse_ts(it: dict):
-                raw = str(it.get('time', '') or '').strip()[:19]
-                for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
-                    try:
-                        return datetime.strptime(raw, fmt)
-                    except Exception:
-                        continue
-                return None
-
-            def _abs_amt(it: dict) -> float:
-                try:
-                    return abs(float(it.get('amount', 0) or 0))
-                except Exception:
-                    return 0.0
-
-            loc_f = [i for i in loc_data if _belongs(i, self.remote_name)]
-            rem_f = [i for i in rem_data if _belongs(i, self.local_name)]
-            mirror_type = {DOC_BS: DOC_BA, DOC_BA: DOC_BS, DOC_RC: DOC_RF, DOC_RF: DOC_RC}
-
-            rem_meta = [
-                {
-                    'item': r,
-                    'uid': idx,
-                    'type': _doc_code(r),
-                    'sid': _sync_id(r),
-                    'ts': _parse_ts(r),
-                    'amt': _abs_amt(r),
-                }
-                for idx, r in enumerate(rem_f)
-            ]
-            rem_by_sid = {}
-            rem_by_type = {}
-            for rm in rem_meta:
-                if rm['sid']:
-                    rem_by_sid.setdefault(rm['sid'], []).append(rm)
-                rem_by_type.setdefault(rm['type'], []).append(rm)
-
-            matched_rem_uids = set()
-            matched_loc_indices = set()
-            pair_map = {}
-
-            for l_idx, loc_it in enumerate(loc_f):
-                l_sid = _sync_id(loc_it)
-                l_type = _doc_code(loc_it)
-                tgt_t = mirror_type.get(l_type, '')
-                if not l_sid:
-                    continue
-                for rm in rem_by_sid.get(l_sid, []):
-                    if rm['uid'] not in matched_rem_uids and rm['type'] == tgt_t:
-                        matched_rem_uids.add(rm['uid'])
-                        matched_loc_indices.add(l_idx)
-                        pair_map[l_idx] = rm['item']
-                        break
-
-            for l_idx, loc_it in enumerate(loc_f):
-                if l_idx in matched_loc_indices:
-                    continue
-                l_type = _doc_code(loc_it)
-                tgt_t = mirror_type.get(l_type, '')
-                l_ts = _parse_ts(loc_it)
-                l_amt = _abs_amt(loc_it)
-
-                best_rm = None
-                best_score = None
-                for rm in rem_by_type.get(tgt_t, []):
-                    if rm['uid'] in matched_rem_uids:
-                        continue
-                    r_ts = rm['ts']
-                    r_amt = rm['amt']
-                    dt_sec = abs((r_ts - l_ts).total_seconds()) if (l_ts and r_ts) else 999999.0
-
-                    both_positive = l_amt > 0.01 and r_amt > 0.01
-                    same_amt = abs(r_amt - l_amt) < 0.5
-                    is_bs_zero_pair = l_type in (DOC_BS, DOC_BA) and (l_amt <= 0.01 or r_amt <= 0.01)
-
-                    if both_positive:
-                        if not same_amt:
-                            continue
-                        score = (0, dt_sec)
-                    elif is_bs_zero_pair:
-                        if dt_sec > 300.0:
-                            continue
-                        score = (1, dt_sec)
-                    else:
-                        if dt_sec > 300.0:
-                            continue
-                        score = (2, dt_sec)
-
-                    if best_score is None or score < best_score:
-                        best_score = score
-                        best_rm = rm
-
-                if best_rm is not None:
-                    matched_rem_uids.add(best_rm['uid'])
-                    matched_loc_indices.add(l_idx)
-                    pair_map[l_idx] = best_rm['item']
-
-            pairs = [(loc_it, pair_map.get(l_idx)) for l_idx, loc_it in enumerate(loc_f)]
-            for rm in rem_meta:
-                if rm['uid'] not in matched_rem_uids:
-                    pairs.append((None, rm['item']))
-
-            pairs.sort(key=lambda p: str((p[0] or p[1]).get('time', '')), reverse=True)
-
-            def _side_dict(item, is_local: bool, fallback_item=None, is_missing_local: bool = False, verify_state=None) -> dict:
-                if not item:
-                    return {
-                        'is_missing': True,
-                        'source_item': fallback_item,
-                        'is_missing_local': is_missing_local,
-                    }
-                dt_code = _doc_code(item)
-                bg_c, txt_c, lbl_doc = styles.get(dt_code, ((1, 1, 1, 1), (0.2, 0.2, 0.2, 1), dt_code))
-                amt = abs(FinancialEngine.to_decimal(item.get('amount', 0)))
-                return {
-                    'is_missing': False,
-                    'item': item,
-                    'is_local': is_local,
-                    'remote_base': clean_remote_base,
-                    'remote_pin': self.remote_pin,
-                    'bg_color': bg_c,
-                    'txt_color': txt_c,
-                    'lbl_doc': lbl_doc,
-                    'ref': str(item.get('desc', '')).split(' ')[0],
-                    'amt_text': FinancialEngine.format_money(amt),
-                    'time_str': str(item.get('time', ''))[:16],
-                    'verify_state': verify_state,
-                }
-
-            now_ts = time.time()
-            rv_rows = []
-            pairs_to_verify = []
-            for r_idx, (loc_it, rem_it) in enumerate(pairs):
-                v_state = None
-                if loc_it and rem_it:
-                    c_key = _pair_cache_key(loc_it, rem_it)
-                    cached = self._split_verify_cache.get(c_key)
-                    if cached and (now_ts - cached[1]) < 20.0:
-                        v_state = cached[0]
-                    else:
-                        v_state = 'checking'
-                        pairs_to_verify.append((r_idx, loc_it, rem_it, c_key))
-                rv_rows.append({
-                    'left_data': _side_dict(loc_it, True, fallback_item=rem_it, is_missing_local=True, verify_state=v_state),
-                    'right_data': _side_dict(rem_it, False, fallback_item=loc_it, is_missing_local=False, verify_state=v_state),
-                })
-
-            Clock.schedule_once(lambda dt: _render(rv_rows, pairs_to_verify), 0)
-
-        threading.Thread(target=_worker, daemon=True).start()
-
     def fetch_split_item_details(self, item_data: dict, is_local: bool, remote_base_url: str, remote_pin: str, counterpart_item=None):
         import concurrent.futures
 
@@ -16064,7 +16118,7 @@ class StockApp(MDApp):
         self.sync_selected_stores = {i: True for i in range(len(self.sync_servers_list))}
         self.sync_status_icons, self.sync_checkboxes, self.sync_status_labels = {}, {}, {}
 
-        content = MDBoxLayout(orientation='vertical', size_hint_y=None, height=min(dp(560), Window.height * 0.80), spacing=dp(10), padding=[0, dp(2), 0, 0])
+        content = MDBoxLayout(orientation='vertical', size_hint_y=None, height=min(dp(640), Window.height * 0.86), spacing=dp(8), padding=[0, dp(2), 0, 0])
 
         def _trigger(x=None):
             if getattr(self, 'is_refreshing_sync', False):
@@ -16073,43 +16127,66 @@ class StockApp(MDApp):
             self.btn_refresh_sync.disabled = True
             self.btn_start_sync.disabled = True
             for idx, lbl in self.sync_status_labels.items():
-                lbl.text = 'Vérification...'
+                lbl.text = 'Vérif...'
                 lbl.theme_text_color = 'Hint'
                 self.sync_status_icons[idx].icon = 'timer-sand'
                 self.sync_checkboxes[idx].disabled = True
             self._check_sync_connections()
 
-        header_card = MDCard(orientation='horizontal', size_hint_y=None, height=dp(52), radius=[12], elevation=0, md_bg_color=(0.94, 0.97, 1, 1), line_color=(0.80, 0.88, 0.97, 1), line_width=1, padding=[dp(12), dp(6), dp(8), dp(6)], spacing=dp(8))
-        header_card.add_widget(MDLabel(text='Unifier les articles et codes-barres des magasins sélectionnés.', theme_text_color='Secondary', font_style='Caption', size_hint_x=1, pos_hint={'center_y': 0.5}))
-        self.btn_refresh_sync = self._ui_icon_pill('refresh', (0.86, 0.92, 1, 1), (0.09, 0.44, 0.84, 1), on_release=_trigger, size_dp=36, icon_size='19sp')
+        header_card = MDCard(orientation='horizontal', size_hint_y=None, height=dp(44), radius=[11], elevation=0, md_bg_color=(0.94, 0.97, 1, 1), line_color=(0.80, 0.88, 0.97, 1), line_width=1, padding=[dp(12), 0, dp(6), 0], spacing=dp(8))
+        header_card.add_widget(MDLabel(text='Unifier les articles et codes-barres des magasins.', theme_text_color='Secondary', font_style='Caption', size_hint_x=1, pos_hint={'center_y': 0.5}))
+        self.btn_refresh_sync = self._ui_icon_pill('refresh', (0.86, 0.92, 1, 1), (0.09, 0.44, 0.84, 1), on_release=_trigger, size_dp=32, radius=9, icon_size='18sp')
         header_card.add_widget(self.btn_refresh_sync)
         content.add_widget(header_card)
 
         scroll = MDScrollView(size_hint_y=1, bar_width=dp(3))
-        list_layout = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(8), padding=[dp(2), dp(2), dp(2), dp(4)])
+        list_layout = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(7), padding=[dp(2), dp(2), dp(2), dp(4)])
         for orig_idx, srv in sorted(enumerate(self.sync_servers_list), key=lambda x: str(x[1].get('name', '')).lower()):
-            card = MDCard(orientation='horizontal', padding=[dp(8), dp(5), dp(12), dp(5)], spacing=dp(10), size_hint_y=None, height=dp(64), radius=[12], elevation=0, md_bg_color=(1, 1, 1, 1), line_color=(0.89, 0.91, 0.94, 1), line_width=1)
-            chk = MDCheckbox(active=True, size_hint=(None, None), size=(dp(44), dp(44)), pos_hint={'center_y': 0.5})
+            card = MDCard(orientation='horizontal', padding=[dp(6), 0, dp(12), 0], spacing=dp(8), size_hint_y=None, height=dp(54), radius=[12], elevation=0, md_bg_color=(0.985, 0.99, 1, 1), line_color=(0.87, 0.89, 0.94, 1), line_width=1)
+            chk = MDCheckbox(active=True, size_hint=(None, None), size=(dp(40), dp(40)), pos_hint={'center_y': 0.5})
             chk.bind(active=lambda inst, val, idx=orig_idx: self.sync_selected_stores.__setitem__(idx, val))
             self.sync_checkboxes[orig_idx] = chk
             card.add_widget(chk)
-            txt_box = MDBoxLayout(orientation='vertical', pos_hint={'center_y': 0.5}, spacing=dp(2))
-            txt_box.add_widget(MDLabel(text=self.fix_text(srv.get('name', f'Magasin {orig_idx + 1}')), bold=True, font_style='Subtitle2', theme_text_color='Primary'))
-            lbl_status = MDLabel(text='Vérification...', font_style='Caption', theme_text_color='Hint')
+            card.add_widget(
+                MDLabel(
+                    text=self.fix_text(srv.get('name', f'Magasin {orig_idx + 1}')),
+                    bold=True,
+                    font_style='Subtitle2',
+                    font_size='14.5sp',
+                    theme_text_color='Primary',
+                    size_hint_x=1,
+                    max_lines=1,
+                    shorten=True,
+                    valign='middle',
+                    pos_hint={'center_y': 0.5},
+                )
+            )
+            lbl_status = MDLabel(
+                text='Vérif...',
+                font_style='Caption',
+                font_size='12sp',
+                bold=True,
+                theme_text_color='Hint',
+                halign='right',
+                valign='middle',
+                size_hint_x=None,
+                width=dp(74),
+                max_lines=1,
+                pos_hint={'center_y': 0.5},
+            )
             self.sync_status_labels[orig_idx] = lbl_status
-            txt_box.add_widget(lbl_status)
-            card.add_widget(txt_box)
-            icon_st = MDIcon(icon='timer-sand', theme_text_color='Hint', font_size='24sp', size_hint=(None, None), size=(dp(26), dp(26)), pos_hint={'center_y': 0.5})
+            card.add_widget(lbl_status)
+            icon_st = MDIcon(icon='timer-sand', theme_text_color='Hint', font_size='21sp', size_hint=(None, None), size=(dp(22), dp(22)), pos_hint={'center_y': 0.5})
             self.sync_status_icons[orig_idx] = icon_st
             card.add_widget(icon_st)
             list_layout.add_widget(card)
         scroll.add_widget(list_layout)
         content.add_widget(scroll)
 
-        self.btn_start_sync = self._ui_card_btn('DÉMARRER', (0.09, 0.44, 0.84, 1), icon='cloud-sync', size_hint_x=0.62, height=48, elevation=1, on_release=self.execute_articles_sync)
+        self.btn_start_sync = self._ui_card_btn('DÉMARRER', (0.09, 0.44, 0.84, 1), icon='cloud-sync', size_hint_x=0.62, height=46, elevation=1, on_release=self.execute_articles_sync)
         self.btn_start_sync.disabled = True
-        btns = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, None), height=dp(48))
-        btns.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.38, height=48, on_release=lambda x: self.sync_articles_dialog.dismiss()))
+        btns = MDBoxLayout(orientation='horizontal', spacing=dp(10), size_hint=(1, None), height=dp(46))
+        btns.add_widget(self._ui_card_btn('ANNULER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), size_hint_x=0.38, height=46, on_release=lambda x: self.sync_articles_dialog.dismiss()))
         btns.add_widget(self.btn_start_sync)
         content.add_widget(btns)
 
@@ -16121,11 +16198,13 @@ class StockApp(MDApp):
             radius=[18, 18, 18, 18],
             buttons=[],
         )
-        self._fit_dialog(self.sync_articles_dialog)
+        self._fit_dialog(self.sync_articles_dialog, top_pad=14, side_pad=12, bottom_pad=12, spacer_top=4)
         self.sync_articles_dialog.open()
         _trigger()
 
     def _check_sync_connections(self):
+        if getattr(self, 'sync_failsafe_event', None):
+            self.sync_failsafe_event.cancel()
         self.sync_stores_total = len(self.sync_servers_list)
         self.sync_stores_done = 0
         for idx, srv in enumerate(self.sync_servers_list):
@@ -16138,7 +16217,7 @@ class StockApp(MDApp):
             if hasattr(self, 'btn_start_sync'):
                 self.btn_start_sync.disabled = False
             for idx, lbl in getattr(self, 'sync_status_labels', {}).items():
-                if 'Vérification' in lbl.text:
+                if lbl.text in ('Vérif...', 'Vérification...'):
                     self._update_sync_status_ui(idx, None, False)
 
         self.sync_failsafe_event = Clock.schedule_once(_unlock, 3.5)
@@ -17172,7 +17251,7 @@ class StockApp(MDApp):
     def process_continuous_scan(self, code: str):
         if not getattr(self, 'scan_dialog', None) or not self.scan_dialog.parent:
             return
-        if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange', 'remote_return_client', 'remote_return_supplier'):
+        if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_return_client', 'remote_return_supplier'):
             if not getattr(self, 'is_remote_live_data', False):
                 self._flash_scan_frame(False)
                 if getattr(self, 'scanner_sound_enabled', True):
@@ -17190,8 +17269,8 @@ class StockApp(MDApp):
             return
 
         base_list = self.all_products_raw
-        if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange', 'remote_return_client', 'remote_return_supplier'):
-            if self.current_mode in ('remote_transfer_in', 'remote_return_client') or (self.current_mode == 'remote_exchange' and getattr(self, 'exchange_step', 1) == 2):
+        if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_return_client', 'remote_return_supplier'):
+            if self.current_mode in ('remote_transfer_in', 'remote_return_client'):
                 base_list = getattr(self, 'remote_filtered_products_in', [])
             else:
                 base_list = getattr(self, 'remote_filtered_products_out', [])
@@ -17201,7 +17280,7 @@ class StockApp(MDApp):
             self._flash_scan_frame(False)
             if sound_on:
                 self.play_sound('error')
-            if self.current_mode in ('remote_transfer_out', 'remote_transfer_in', 'remote_exchange'):
+            if self.current_mode in ('remote_transfer_out', 'remote_transfer_in'):
                 self.notify("Produit introuvable ou incompatible avec l'autre magasin.", 'error')
             else:
                 self.notify(f'Code-barres introuvable : {code}', 'error')
@@ -17218,7 +17297,6 @@ class StockApp(MDApp):
             'stock_out',
             'remote_transfer_out',
             'remote_transfer_in',
-            'remote_exchange',
             'remote_return_client',
             'remote_return_supplier',
         )
@@ -17806,7 +17884,7 @@ class StockApp(MDApp):
         if not is_simple and ref_text and ref_text != 'None':
             y = _draw_line(f'Bon N° : {ref_text}', y, font_med, 'left')
 
-        ts_str = str(transaction_data.get('timestamp') or datetime.now().strftime('%Y-%m-%d %H:%M'))[:16]
+        ts_str = str(transaction_data.get('timestamp') or transaction_data.get('time') or datetime.now().strftime('%Y-%m-%d %H:%M'))[:16]
         user_str = transaction_data.get('user_name', self.current_user_name)
 
         ent_raw = transaction_data.get('entity_name') or transaction_data.get('entity')
@@ -18218,7 +18296,7 @@ class StockApp(MDApp):
             'zoom_dialog', 'bt_dialog', 'family_dialog', 'filter_dialog', 'options_dialog',
             'cat_dialog', 'ae_dialog', 'entity_dialog', 'entity_hist_dialog', 'srv_dialog',
             'pending_dialog', 'history_exp_dialog', 'expense_dialog', 'mgmt_dialog',
-            'dialog_select_magasin', 'dialog_edit_srv', 'stores_dialog',
+            'dialog_select_magasin', 'dialog_edit_srv', 'stores_dialog', 'multi_status_dialog',
             'sync_report_dialog', 'loading_sync_dialog', 'sync_articles_dialog',
             'remote_transfer_dialog', 'remote_stock_dialog', 'split_hist_dialog',
             'sync_modal', 'prep_dialog', 'stock_loading_dialog',
