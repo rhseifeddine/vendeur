@@ -10121,13 +10121,125 @@ class StockApp(MDApp):
             self.is_transaction_in_progress = False
             self.notify(f'Erreur interne : {exc}', 'error')
 
+    def _bind_bt_print_button(self, btn_imp, print_data: dict, items_count: int = 0, default_label: str = 'IMP 80mm'):
+        def _apply_print_btn_ui(frozen: bool, secs: int = 0):
+            if frozen:
+                btn_imp.disabled = True
+                btn_imp.md_bg_color = (0.58, 0.64, 0.72, 1)
+                if getattr(btn_imp, '_lbl', None):
+                    btn_imp._lbl.text = f'PATIENTE ({max(1, secs)}s)'
+                if getattr(btn_imp, '_ico', None):
+                    btn_imp._ico.icon = 'timer-sand'
+            else:
+                btn_imp.disabled = False
+                btn_imp.md_bg_color = (0.08, 0.45, 0.82, 1)
+                if getattr(btn_imp, '_lbl', None):
+                    btn_imp._lbl.text = default_label
+                if getattr(btn_imp, '_ico', None):
+                    btn_imp._ico.icon = 'printer'
+
+        def _sync_print_btn_state(dt=0):
+            dlg_ref = getattr(self, 'srv_dialog', None)
+            if not btn_imp.parent or (dlg_ref is not None and not dlg_ref.parent):
+                return
+            rem = getattr(self, '_print_cooldown_until', 0.0) - time.monotonic()
+            if getattr(self, '_is_printing_bt', False) or rem > 0:
+                _apply_print_btn_ui(True, int(math.ceil(rem)) if rem > 0 else 1)
+                Clock.schedule_once(_sync_print_btn_state, 0.25)
+            else:
+                _apply_print_btn_ui(False)
+
+        def _on_print_tap(inst):
+            now_m = time.monotonic()
+            if btn_imp.disabled or getattr(self, '_is_printing_bt', False) or now_m < getattr(self, '_print_cooldown_until', 0.0):
+                return
+
+            if platform != 'android' or BluetoothAdapter is None:
+                self._show_printer_error_dialog(
+                    'Impression non disponible',
+                    "L'impression Bluetooth 80 mm est disponible uniquement sur appareil Android.",
+                    icon='printer-off-outline',
+                )
+                return
+
+            conf = self.store.get('printer_config') if self.store and self.store.exists('printer_config') else {}
+            mac = str(conf.get('mac', '') or '').strip()
+            if not mac:
+                self._show_printer_error_dialog(
+                    'Aucune imprimante liée',
+                    "Aucune imprimante Bluetooth n'est configurée.\n\nVeuillez choisir votre imprimante dans la liste.",
+                    icon='printer-alert',
+                    offer_select=True,
+                )
+                return
+
+            try:
+                adapter = BluetoothAdapter.getDefaultAdapter()
+                if not adapter or not adapter.isEnabled():
+                    self._show_printer_error_dialog(
+                        'Bluetooth désactivé',
+                        "Le Bluetooth du téléphone est éteint.\n\nVeuillez activer le Bluetooth puis réessayer.",
+                        icon='bluetooth-off',
+                    )
+                    return
+                try:
+                    paired_macs = {str(d.getAddress() or '').strip().upper() for d in adapter.getBondedDevices().toArray()}
+                except Exception as perm_exc:
+                    if 'permission' in str(perm_exc).lower() or 'security' in str(perm_exc).lower():
+                        self._show_printer_error_dialog(
+                            'Permission Bluetooth requise',
+                            "L'application n'a pas l'autorisation d'accéder au Bluetooth.\n\nVeuillez autoriser « Appareils à proximité » dans les paramètres Android.",
+                            icon='shield-alert-outline',
+                        )
+                        return
+                    paired_macs = set()
+
+                if paired_macs and mac.upper() not in paired_macs:
+                    self._show_printer_error_dialog(
+                        'Imprimante non appairée',
+                        "L'imprimante configurée n'est plus associée à ce téléphone.\n\nVeuillez l'appairer ou choisir une autre imprimante.",
+                        icon='printer-off-outline',
+                        offer_select=True,
+                    )
+                    return
+            except Exception as exc:
+                self._show_printer_error_dialog(
+                    'Erreur Bluetooth',
+                    f"Impossible d'accéder au Bluetooth :\n{exc}",
+                    icon='bluetooth-off',
+                )
+                return
+
+            smart_dur = max(4.5, 4.0 + items_count * 0.65)
+            self._print_cooldown_until = now_m + smart_dur
+            _apply_print_btn_ui(True, int(math.ceil(smart_dur)))
+            Clock.schedule_once(_sync_print_btn_state, 0.25)
+            if getattr(self, '_print_lock', None) is None:
+                self._print_lock = threading.Lock()
+            threading.Thread(target=self.print_ticket_bluetooth, args=(print_data, True), daemon=True).start()
+
+        btn_imp.bind(on_release=_on_print_tap)
+        rem_cd = getattr(self, '_print_cooldown_until', 0.0) - time.monotonic()
+        if getattr(self, '_is_printing_bt', False) or rem_cd > 0:
+            _apply_print_btn_ui(True, int(math.ceil(rem_cd)) if rem_cd > 0 else 1)
+            Clock.schedule_once(_sync_print_btn_state, 0.25)
+
     def _maybe_print_bt_receipt(self, data: dict):
-        printable_modes = ('sale', 'purchase', 'return_sale', 'return_purchase', 'transfer', 'stock_in', 'stock_out')
+        if data.get('is_expense'):
+            return
+        doc_type = str(data.get('doc_type', '')).strip().upper()
+        if doc_type in (DOC_FC, DOC_FP, DOC_FF, DOC_DP, DOC_BI, DOC_BE, DOC_BS, DOC_DS):
+            return
+        printable_modes = ('sale', 'purchase', 'return_sale', 'return_purchase', 'transfer')
         if self.current_mode not in printable_modes and not data.get('is_simple_payment'):
             return
         if self.store.exists('printer_config'):
             conf = self.store.get('printer_config')
             if conf.get('auto', False) and conf.get('mac', ''):
+                if getattr(self, '_print_lock', None) is None:
+                    self._print_lock = threading.Lock()
+                smart_dur = max(4.5, 4.0 + len(data.get('items') or []) * 0.65)
+                self._print_cooldown_until = max(getattr(self, '_print_cooldown_until', 0.0), time.monotonic() + smart_dur)
                 threading.Thread(target=self.print_ticket_bluetooth, args=(data,), daemon=True).start()
 
     def save_offline_and_ui(self, data: dict):
@@ -12409,7 +12521,9 @@ class StockApp(MDApp):
         if sync_err:
             actions.add_widget(self._ui_card_btn('RÉESSAYER SYNC', (0.09, 0.44, 0.84, 1), icon='cloud-sync', height=46, radius=12, elevation=1, on_release=_retry_sync))
         elif doc_type not in (DOC_FC, DOC_FP, DOC_FF, DOC_DP, DOC_BI, DOC_BE, DOC_BS, DOC_DS) and not data.get('is_expense'):
-            actions.add_widget(self._ui_card_btn('IMPRIMER 80mm', (0.08, 0.45, 0.82, 1), icon='printer', height=46, radius=12, elevation=1, on_release=lambda x: threading.Thread(target=self.print_ticket_bluetooth, args=(data,), daemon=True).start()))
+            btn_imp_loc = self._ui_card_btn('IMPRIMER 80mm', (0.08, 0.45, 0.82, 1), icon='printer', height=46, radius=12, elevation=1)
+            self._bind_bt_print_button(btn_imp_loc, data, len(data.get('items') or []), default_label='IMPRIMER 80mm')
+            actions.add_widget(btn_imp_loc)
         actions.add_widget(self._ui_card_btn('FERMER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), height=46, on_release=lambda x: self.srv_dialog.dismiss()))
         content.add_widget(actions)
 
@@ -12585,13 +12699,12 @@ class StockApp(MDApp):
         pdf_only_types = (DOC_FC, DOC_FP, DOC_FF, DOC_DP, DOC_BI, DOC_BE, DOC_BS)
 
         if prefix not in pdf_only_types and not is_from_split:
-            def _do_print_bt(x):
-                p_data = dict(header_data)
-                p_data['items'] = items
-                p_data['doc_type'] = prefix
-                threading.Thread(target=self.print_ticket_bluetooth, args=(p_data,), daemon=True).start()
-
-            export_row.add_widget(self._ui_card_btn('IMP 80mm', (0.08, 0.45, 0.82, 1), icon='printer', height=44, radius=10, font_size='13.5sp', on_release=_do_print_bt))
+            p_data = dict(header_data)
+            p_data['items'] = items
+            p_data['doc_type'] = prefix
+            btn_imp = self._ui_card_btn('IMP 80mm', (0.08, 0.45, 0.82, 1), icon='printer', height=44, radius=10, font_size='13.5sp')
+            self._bind_bt_print_button(btn_imp, p_data, len(items), default_label='IMP 80mm')
+            export_row.add_widget(btn_imp)
 
         sig_payload = {
             'id': header_data.get('id'),
@@ -13714,11 +13827,16 @@ class StockApp(MDApp):
             cur_req['server_id'] = result.get('server_id')
             cur_req['server_saved_count'] = result.get('saved_count', 0)
             cur_req['invoice_number'] = result.get('invoice_number', '')
-            if self.store.exists('printer_config'):
+            p_copy = cur_req['payload'].copy()
+            p_copy['invoice_number'] = cur_req['invoice_number']
+            p_dt = str(p_copy.get('doc_type', '')).strip().upper()
+            if p_dt not in (DOC_FC, DOC_FP, DOC_FF, DOC_DP, DOC_BI, DOC_BE, DOC_BS, DOC_DS) and self.store.exists('printer_config'):
                 conf = self.store.get('printer_config')
                 if conf.get('auto', False) and conf.get('mac', ''):
-                    p_copy = cur_req['payload'].copy()
-                    p_copy['invoice_number'] = cur_req['invoice_number']
+                    if getattr(self, '_print_lock', None) is None:
+                        self._print_lock = threading.Lock()
+                    smart_dur = max(4.5, 4.0 + len(p_copy.get('items') or []) * 0.65)
+                    self._print_cooldown_until = max(getattr(self, '_print_cooldown_until', 0.0), time.monotonic() + smart_dur)
                     threading.Thread(target=self.print_ticket_bluetooth, args=(p_copy,), daemon=True).start()
             self.sync_engine_state['current_index'] += 1
             self._process_next_sync_request()
@@ -15679,6 +15797,121 @@ class StockApp(MDApp):
         self.update_cart_button()
         return True
 
+    def _show_printer_error_dialog(self, title: str, message: str, icon: str = 'printer-off-outline', offer_select: bool = False):
+        if threading.current_thread() is not threading.main_thread():
+            Clock.schedule_once(lambda dt: self._show_printer_error_dialog(title, message, icon=icon, offer_select=offer_select), 0)
+            return
+
+        if getattr(self, 'printer_error_dialog', None):
+            try:
+                self.printer_error_dialog.dismiss()
+            except Exception:
+                pass
+
+        accent = (0.85, 0.42, 0.0, 1) if offer_select else (0.82, 0.12, 0.12, 1)
+        soft_bg = (1, 0.96, 0.90, 1) if offer_select else (1, 0.93, 0.93, 1)
+        border_c = (0.94, 0.80, 0.62, 1) if offer_select else (0.94, 0.78, 0.78, 1)
+
+        content = MDBoxLayout(
+            orientation='vertical',
+            size_hint_y=None,
+            adaptive_height=True,
+            spacing=dp(12),
+            padding=[0, 0, 0, dp(2)],
+        )
+        badge = self._ui_icon_pill(icon, soft_bg, accent, size_dp=56, radius=28, icon_size='28sp')
+        badge.pos_hint = {'center_x': 0.5}
+        content.add_widget(badge)
+
+        content.add_widget(
+            MDLabel(
+                text=title,
+                halign='center',
+                font_style='H6',
+                bold=True,
+                theme_text_color='Custom',
+                text_color=accent,
+                size_hint_y=None,
+                height=dp(28),
+            )
+        )
+
+        msg_card = MDCard(
+            orientation='vertical',
+            size_hint=(1, None),
+            adaptive_height=True,
+            radius=[12],
+            elevation=0,
+            md_bg_color=soft_bg,
+            line_color=border_c,
+            line_width=1,
+            padding=[dp(14), dp(10)],
+        )
+        msg_card.add_widget(
+            self._ui_wrap_label(
+                message,
+                font_style='Body2',
+                halign='center',
+                bold=True,
+                theme_color='Custom',
+                text_color=(0.22, 0.16, 0.16, 1),
+                min_h=22,
+            )
+        )
+        content.add_widget(msg_card)
+
+        def _open_select(*args):
+            if getattr(self, 'printer_error_dialog', None):
+                self.printer_error_dialog.dismiss()
+            self._selecting_printer_from_alert = True
+            self.open_bluetooth_selector(None)
+
+        if offer_select and platform == 'android':
+            btns = MDBoxLayout(orientation='horizontal', spacing=dp(8), size_hint=(1, None), height=dp(48))
+            btns.add_widget(
+                self._ui_card_btn(
+                    'FERMER',
+                    (0.92, 0.93, 0.95, 1),
+                    text_color=(0.35, 0.35, 0.4, 1),
+                    size_hint_x=0.38,
+                    font_size='12.5sp',
+                    on_release=lambda x: self.printer_error_dialog.dismiss(),
+                )
+            )
+            btns.add_widget(
+                self._ui_card_btn(
+                    'CHOISIR',
+                    (0.09, 0.44, 0.84, 1),
+                    icon='printer-wireless',
+                    size_hint_x=0.62,
+                    font_size='13sp',
+                    elevation=1,
+                    on_release=_open_select,
+                )
+            )
+            content.add_widget(btns)
+        else:
+            content.add_widget(
+                self._ui_card_btn(
+                    'COMPRIS',
+                    accent,
+                    icon='check-circle-outline',
+                    font_size='15sp',
+                    elevation=1,
+                    on_release=lambda x: self.printer_error_dialog.dismiss(),
+                )
+            )
+
+        self.printer_error_dialog = MDDialog(
+            title='',
+            type='custom',
+            content_cls=content,
+            size_hint=(0.90, None),
+            radius=[20, 20, 20, 20],
+            buttons=[],
+        )
+        self.printer_error_dialog.open()
+
     def open_bluetooth_selector(self, instance):
         if platform != 'android' or BluetoothAdapter is None:
             self.notify('Fonction disponible uniquement sur Android', 'error')
@@ -15761,7 +15994,10 @@ class StockApp(MDApp):
         self.store.put('printer_config', name=name, mac=mac, auto=conf.get('auto', False), auto_server=conf.get('auto_server', False))
         if getattr(self, 'bt_dialog', None):
             self.bt_dialog.dismiss()
-        self.open_ip_settings()
+        if getattr(self, '_selecting_printer_from_alert', False):
+            self._selecting_printer_from_alert = False
+        else:
+            self.open_ip_settings()
         self.notify(f'Imprimante enregistrée : {name}', 'success')
 
     def clear_printer_selection(self, instance):
@@ -15769,50 +16005,150 @@ class StockApp(MDApp):
         self.open_ip_settings()
         self.notify('Imprimante supprimée', 'info')
 
-    def print_ticket_bluetooth(self, transaction_data: dict):
+    def print_ticket_bluetooth(self, transaction_data: dict, show_error_dialog: bool = False):
         if platform != 'android' or BluetoothAdapter is None:
+            self._print_cooldown_until = 0.0
+            if show_error_dialog:
+                self._show_printer_error_dialog(
+                    'Impression non disponible',
+                    "L'impression Bluetooth 80 mm est disponible uniquement sur appareil Android.",
+                    icon='printer-off-outline',
+                )
+            return
+        tx_data = transaction_data or {}
+        if tx_data.get('is_expense'):
+            self._print_cooldown_until = 0.0
+            return
+        dt_code = str(tx_data.get('doc_type', '')).strip().upper()
+        if dt_code in (DOC_FC, DOC_FP, DOC_FF, DOC_DP, DOC_BI, DOC_BE, DOC_BS, DOC_DS):
+            self._print_cooldown_until = 0.0
             return
         if not self.store.exists('printer_config'):
-            self.notify('Imprimante non configurée', 'error')
+            self._print_cooldown_until = 0.0
+            if show_error_dialog:
+                self._show_printer_error_dialog(
+                    'Aucune imprimante liée',
+                    "Aucune imprimante Bluetooth n'est configurée.\n\nVeuillez choisir votre imprimante dans la liste.",
+                    icon='printer-alert',
+                    offer_select=True,
+                )
+            else:
+                self.notify('Imprimante non configurée', 'error')
             return
-        target_mac = self.store.get('printer_config').get('mac', '').strip()
+        conf = self.store.get('printer_config')
+        target_mac = str(conf.get('mac', '') or '').strip()
         if not target_mac:
+            self._print_cooldown_until = 0.0
+            if show_error_dialog:
+                self._show_printer_error_dialog(
+                    'Aucune imprimante liée',
+                    "Aucune imprimante Bluetooth n'est configurée.\n\nVeuillez choisir votre imprimante dans la liste.",
+                    icon='printer-alert',
+                    offer_select=True,
+                )
+            else:
+                self.notify('Imprimante non configurée', 'error')
             return
-        sock = None
-        try:
-            adapter = BluetoothAdapter.getDefaultAdapter()
-            if not adapter or not adapter.isEnabled():
-                self.notify('Bluetooth désactivé', 'error')
-                return
-            device = adapter.getRemoteDevice(target_mac)
-            uuid = UUID.fromString('00001101-0000-1000-8000-00805F9B34FB')
-            img = self.create_receipt_image(transaction_data)
-            raster_chunks = self.get_image_raster_data(img)
-            sock = device.createRfcommSocketToServiceRecord(uuid)
-            sock.connect()
-            time.sleep(0.3)
-            out = sock.getOutputStream()
-            out.write(b'\x1b@')
-            out.flush()
-            time.sleep(0.1)
-            for chunk in raster_chunks:
-                out.write(chunk)
-                out.flush()
-                time.sleep(0.15)
-            out.write(b'\n\n\n\n\n')
-            out.flush()
-            time.sleep(0.2)
-            out.write(b'\x1dV\x00')
-            out.flush()
-            time.sleep(0.5)
-            sock.close()
-        except Exception:
+
+        lock = getattr(self, '_print_lock', None)
+        if lock is None:
+            lock = threading.Lock()
+            self._print_lock = lock
+
+        p_name = str(conf.get('name', '') or '').strip() or target_mac
+
+        with lock:
+            self._is_printing_bt = True
+            sock = None
+            out = None
+            had_error = False
+            connected = False
+            err_title = "Erreur d'impression"
+            err_msg = "Impossible d'imprimer le ticket."
+            err_icon = 'printer-off-outline'
+            offer_sel = False
             try:
-                if sock:
-                    sock.close()
-            except Exception:
-                pass
-            self.notify("Erreur d'impression Bluetooth", 'error')
+                adapter = BluetoothAdapter.getDefaultAdapter()
+                if not adapter or not adapter.isEnabled():
+                    had_error = True
+                    err_title = 'Bluetooth désactivé'
+                    err_msg = "Le Bluetooth du téléphone est éteint.\n\nVeuillez activer le Bluetooth puis réessayer."
+                    err_icon = 'bluetooth-off'
+                    self.notify('Bluetooth désactivé', 'error')
+                    return
+                device = adapter.getRemoteDevice(target_mac)
+                uuid = UUID.fromString('00001101-0000-1000-8000-00805F9B34FB')
+                img = self.create_receipt_image(tx_data)
+                raster_chunks = self.get_image_raster_data(img)
+                num_chunks = len(raster_chunks)
+                drain_wait = max(0.6, min(6.0, 0.5 + num_chunks * 0.18))
+                cut_wait = max(0.8, min(3.5, 0.6 + num_chunks * 0.08))
+                est_remaining = num_chunks * 0.15 + drain_wait + cut_wait + 1.2
+                self._print_cooldown_until = max(getattr(self, '_print_cooldown_until', 0.0), time.monotonic() + est_remaining)
+
+                sock = device.createRfcommSocketToServiceRecord(uuid)
+                sock.connect()
+                connected = True
+                time.sleep(0.35)
+                out = sock.getOutputStream()
+                out.write(b'\x1b@')
+                out.flush()
+                time.sleep(0.2)
+                for chunk in raster_chunks:
+                    out.write(chunk)
+                    out.flush()
+                    time.sleep(0.15)
+                time.sleep(drain_wait)
+                out.write(b'\n\n\n')
+                out.flush()
+                time.sleep(0.25)
+                out.write(b'\x1dV\x00')
+                out.flush()
+                time.sleep(cut_wait)
+            except Exception as exc:
+                had_error = True
+                exc_l = str(exc).lower()
+                if 'permission' in exc_l or 'security' in exc_l:
+                    err_title = 'Permission Bluetooth requise'
+                    err_msg = "L'application n'a pas l'autorisation d'accéder au Bluetooth.\n\nVeuillez autoriser « Appareils à proximité » dans les paramètres Android."
+                    err_icon = 'shield-alert-outline'
+                elif not connected:
+                    err_title = 'Imprimante éteinte ou hors portée'
+                    err_msg = (
+                        f"Impossible de se connecter à l'imprimante ({p_name}).\n\n"
+                        "• Vérifiez que l'imprimante est allumée (ON).\n"
+                        "• Vérifiez qu'elle est à proximité du téléphone."
+                    )
+                    err_icon = 'printer-off-outline'
+                else:
+                    err_title = "Erreur d'impression"
+                    err_msg = (
+                        "La connexion a été interrompue pendant l'impression.\n\n"
+                        "• Vérifiez que l'imprimante est allumée et chargée de papier.\n"
+                        "• Vérifiez la batterie et la connexion Bluetooth."
+                    )
+                    err_icon = 'alert-circle-outline'
+                self.notify("Erreur d'impression Bluetooth", 'error')
+            finally:
+                if out is not None:
+                    try:
+                        out.close()
+                    except Exception:
+                        pass
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except Exception:
+                        pass
+                if had_error:
+                    self._print_cooldown_until = 0.0
+                    self._is_printing_bt = False
+                    if show_error_dialog:
+                        self._show_printer_error_dialog(err_title, err_msg, icon=err_icon, offer_select=offer_sel)
+                    time.sleep(0.4)
+                else:
+                    time.sleep(0.6)
+                    self._is_printing_bt = False
 
     @staticmethod
     def get_wrapped_text(text: str, font, max_width: int) -> list:
@@ -15838,7 +16174,9 @@ class StockApp(MDApp):
     def create_receipt_image(self, transaction_data: dict) -> Image.Image:
         paper_width = 576
         margin = 10
-        image = Image.new('RGB', (paper_width, 4500), (255, 255, 255))
+        items = transaction_data.get('items', [])
+        canvas_h = max(4500, 1200 + len(items) * 180)
+        image = Image.new('RGB', (paper_width, canvas_h), (255, 255, 255))
         draw = ImageDraw.Draw(image)
         try:
             font_reg = ImageFont.truetype(FONT_FILE, 24)
@@ -15874,7 +16212,6 @@ class StockApp(MDApp):
             return max(br[3] - br[1], bl[3] - bl[1], 30) + 8
 
         doc_type = str(transaction_data.get('doc_type', '')).strip()
-        items = transaction_data.get('items', [])
         amt_dec = FinancialEngine.to_decimal(transaction_data.get('amount', 0))
         is_simple = transaction_data.get('is_simple_payment', False) or (not items and amt_dec != 0)
         is_supplier = doc_type in (DOC_BA, DOC_FF, DOC_RF, DOC_DP, DOC_BI, DOC_BE)
@@ -15947,7 +16284,7 @@ class StockApp(MDApp):
             draw.line([(margin + 100, y), (paper_width - margin - 100, y)], fill=(0, 0, 0), width=1)
             y += 15
             y = _draw_line('Merci de votre fidélité !', y, font_med, 'center')
-            return image.crop((0, 0, paper_width, y + 120))
+            return image.crop((0, 0, paper_width, y + 40))
 
         is_invoice = doc_type in (DOC_FC, DOC_FF, DOC_FP)
         calc_ht = Decimal('0.00')
@@ -16011,7 +16348,7 @@ class StockApp(MDApp):
         draw.line([(margin + 100, y), (paper_width - margin - 100, y)], fill=(0, 0, 0), width=1)
         y += 15
         y = _draw_line('Merci de votre fidélité !', y, font_med, 'center')
-        return image.crop((0, 0, paper_width, y + 120))
+        return image.crop((0, 0, paper_width, y + 35))
 
     @staticmethod
     def get_image_raster_data(image: Image.Image) -> list:
@@ -16225,6 +16562,7 @@ class StockApp(MDApp):
             return
 
         dialogs = (
+            'printer_error_dialog',
             'note_dialog', 'smart_pdf_dialog', 'server_alert_dialog', 'stock_error_dialog',
             'exp_cat_dialog', '_active_filter_dialog', 'hist_filter_dialog',
             'del_exp_dialog', 'confirm_del_dialog', 'del_confirm_dialog', 'del_conf_dialog',
