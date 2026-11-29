@@ -4010,28 +4010,79 @@ class StockApp(MDApp):
 
     def _build_login_screen(self):
         screen = MDScreen(name='login')
-        screen.md_bg_color = (0.92, 0.95, 0.99, 1)
+        screen.md_bg_color = (0.93, 0.95, 0.99, 1)
         layout = MDFloatLayout()
+
+        primary_blue = (0.05, 0.32, 0.76, 1)
+        accent_sky = (0.45, 0.84, 1.0, 0.95)
+        soft_border = (0.76, 0.85, 0.97, 1)
 
         top_banner = MDCard(
             size_hint=(1, 0.42),
             pos_hint={'top': 1},
             radius=[0, 0, 34, 34],
             elevation=0,
-            md_bg_color=(0.09, 0.44, 0.84, 1),
+            md_bg_color=primary_blue,
         )
         layout.add_widget(top_banner)
+
+        top_left = MDBoxLayout(
+            orientation='horizontal',
+            adaptive_size=True,
+            spacing=dp(10),
+            pos_hint={'top': 0.975, 'x': 0.04},
+        )
+        top_left.add_widget(
+            MDIcon(
+                icon='store-check',
+                font_size='24sp',
+                size_hint=(None, None),
+                size=(dp(26), dp(26)),
+                halign='center',
+                valign='middle',
+                pos_hint={'center_y': 0.5},
+                theme_text_color='Custom',
+                text_color=(0.65, 0.89, 1.0, 1),
+            )
+        )
+        brand_col = MDBoxLayout(
+            orientation='vertical',
+            adaptive_size=True,
+            spacing=dp(4),
+            pos_hint={'center_y': 0.5},
+        )
+        brand_col.add_widget(
+            MDLabel(
+                text='VENTE & GESTION',
+                bold=True,
+                font_size='11.5sp',
+                theme_text_color='Custom',
+                text_color=(1, 1, 1, 0.95),
+                adaptive_size=True,
+            )
+        )
+        brand_col.add_widget(
+            MDCard(
+                size_hint=(None, None),
+                size=(dp(145), dp(2.5)),
+                radius=[dp(1.5)],
+                elevation=0,
+                md_bg_color=accent_sky,
+            )
+        )
+        top_left.add_widget(brand_col)
+        layout.add_widget(top_left)
 
         top_right = MDBoxLayout(
             orientation='horizontal',
             adaptive_size=True,
-            spacing=dp(6),
+            spacing=dp(8),
             pos_hint={'top': 0.98, 'right': 0.97},
         )
         status_pill = MDCard(
             size_hint=(None, None),
-            size=(dp(34), dp(34)),
-            radius=[17],
+            size=(dp(36), dp(36)),
+            radius=[18],
             elevation=0,
             md_bg_color=(1, 1, 1, 0.16),
             line_color=(1, 1, 1, 0.25),
@@ -4041,9 +4092,9 @@ class StockApp(MDApp):
         s_fl = MDFloatLayout()
         self.login_status_icon = MDIcon(
             icon='circle',
-            font_size='14sp',
+            font_size='20sp',
             size_hint=(None, None),
-            size=(dp(16), dp(16)),
+            size=(dp(22), dp(22)),
             halign='center',
             valign='middle',
             pos_hint={'center_x': 0.5, 'center_y': 0.5},
@@ -4071,24 +4122,24 @@ class StockApp(MDApp):
             orientation='vertical',
             size_hint=(0.88, None),
             adaptive_height=True,
-            pos_hint={'center_x': 0.5, 'center_y': 0.52},
-            padding=[dp(24), dp(26), dp(24), dp(24)],
+            pos_hint={'center_x': 0.5, 'center_y': 0.51},
+            padding=[dp(24), dp(24), dp(24), dp(24)],
             spacing=dp(12),
             radius=[24, 24, 24, 24],
-            elevation=3,
+            elevation=4,
             md_bg_color=(1, 1, 1, 1),
-            line_color=(0.82, 0.89, 0.98, 1),
-            line_width=1,
+            line_color=soft_border,
+            line_width=1.2,
         )
 
         icon_badge = self._ui_icon_pill(
             'store-check',
             (0.90, 0.95, 1, 1),
-            (0.09, 0.44, 0.84, 1),
-            size_dp=74,
-            radius=37,
-            icon_size='40sp',
-            border_color=(0.76, 0.86, 0.98, 1),
+            primary_blue,
+            size_dp=72,
+            radius=36,
+            icon_size='38sp',
+            border_color=(0.72, 0.84, 0.98, 1),
         )
         icon_badge.pos_hint = {'center_x': 0.5}
         card_login.add_widget(icon_badge)
@@ -4102,16 +4153,17 @@ class StockApp(MDApp):
                 bold=True,
                 adaptive_height=True,
                 theme_text_color='Custom',
-                text_color=(0.08, 0.16, 0.28, 1),
+                text_color=(0.06, 0.14, 0.28, 1),
             )
         )
         title_box.add_widget(
             MDLabel(
-                text='Authentification',
+                text='Espace Vendeur & Gestion',
                 halign='center',
                 font_style='Caption',
+                bold=True,
                 theme_text_color='Custom',
-                text_color=(0.40, 0.48, 0.60, 1),
+                text_color=(0.36, 0.46, 0.62, 1),
                 adaptive_height=True,
             )
         )
@@ -4122,9 +4174,9 @@ class StockApp(MDApp):
             size_hint=(1, None),
             height=dp(48),
             radius=[12, 12, 12, 12],
-            md_bg_color=(0.91, 0.95, 1, 1),
-            line_color=(0.76, 0.85, 0.96, 1),
-            line_width=1,
+            md_bg_color=(0.94, 0.97, 1, 1),
+            line_color=(0.74, 0.85, 0.97, 1),
+            line_width=1.1,
             padding=[dp(14), 0, dp(12), 0],
             spacing=dp(10),
             ripple_behavior=True,
@@ -4135,7 +4187,7 @@ class StockApp(MDApp):
             MDIcon(
                 icon='store-marker-outline',
                 theme_text_color='Custom',
-                text_color=(0.09, 0.44, 0.84, 1),
+                text_color=primary_blue,
                 font_size='21sp',
                 size_hint=(None, None),
                 size=(dp(22), dp(22)),
@@ -4145,7 +4197,7 @@ class StockApp(MDApp):
         self.lbl_current_magasin = MDLabel(
             text='Chargement...',
             theme_text_color='Custom',
-            text_color=(0.08, 0.35, 0.72, 1),
+            text_color=(0.05, 0.28, 0.66, 1),
             bold=True,
             halign='center',
             valign='middle',
@@ -4157,7 +4209,7 @@ class StockApp(MDApp):
         self.icon_chevron_magasin = MDIcon(
             icon='chevron-down',
             theme_text_color='Custom',
-            text_color=(0.09, 0.44, 0.84, 1),
+            text_color=primary_blue,
             font_size='22sp',
             size_hint=(None, None),
             size=(dp(22), dp(22)),
@@ -4176,20 +4228,20 @@ class StockApp(MDApp):
         user_card = MDCard(
             orientation='horizontal',
             size_hint=(1, None),
-            height=dp(56),
+            height=dp(58),
             radius=[12],
             elevation=0,
-            md_bg_color=(0.95, 0.97, 1, 1),
-            line_color=(0.80, 0.87, 0.96, 1),
+            md_bg_color=(0.98, 0.99, 1, 1),
+            line_color=soft_border,
             line_width=1.1,
-            padding=[dp(14), dp(2), dp(12), dp(2)],
+            padding=[dp(14), dp(2), dp(12), dp(4)],
             spacing=dp(8),
         )
         user_card.add_widget(
             MDIcon(
                 icon='account-outline',
                 theme_text_color='Custom',
-                text_color=(0.09, 0.44, 0.84, 1),
+                text_color=primary_blue,
                 font_size='22sp',
                 size_hint_x=None,
                 width=dp(24),
@@ -4200,9 +4252,9 @@ class StockApp(MDApp):
             hint_text='Utilisateur',
             text=self.current_user_name,
             mode='line',
-            active_line=False,
-            line_color_normal=(0, 0, 0, 0),
-            line_color_focus=(0, 0, 0, 0),
+            active_line=True,
+            line_color_normal=(0.62, 0.70, 0.82, 0.75),
+            line_color_focus=primary_blue,
             pos_hint={'center_y': 0.5},
         )
         user_card.add_widget(self.username_field)
@@ -4211,20 +4263,20 @@ class StockApp(MDApp):
         pass_card = MDCard(
             orientation='horizontal',
             size_hint=(1, None),
-            height=dp(56),
+            height=dp(58),
             radius=[12],
             elevation=0,
-            md_bg_color=(0.95, 0.97, 1, 1),
-            line_color=(0.80, 0.87, 0.96, 1),
+            md_bg_color=(0.98, 0.99, 1, 1),
+            line_color=soft_border,
             line_width=1.1,
-            padding=[dp(14), dp(2), dp(4), dp(2)],
+            padding=[dp(14), dp(2), dp(4), dp(4)],
             spacing=dp(8),
         )
         pass_card.add_widget(
             MDIcon(
                 icon='lock-outline',
                 theme_text_color='Custom',
-                text_color=(0.09, 0.44, 0.84, 1),
+                text_color=primary_blue,
                 font_size='22sp',
                 size_hint_x=None,
                 width=dp(24),
@@ -4235,9 +4287,9 @@ class StockApp(MDApp):
             hint_text='Mot de passe',
             password=True,
             mode='line',
-            active_line=False,
-            line_color_normal=(0, 0, 0, 0),
-            line_color_focus=(0, 0, 0, 0),
+            active_line=True,
+            line_color_normal=(0.62, 0.70, 0.82, 0.75),
+            line_color_focus=primary_blue,
             pos_hint={'center_y': 0.5},
         )
         self.password_field.bind(on_text_validate=self.do_login)
@@ -4259,10 +4311,10 @@ class StockApp(MDApp):
         card_login.add_widget(
             self._ui_card_btn(
                 'SE CONNECTER',
-                (0.09, 0.44, 0.84, 1),
+                primary_blue,
                 icon='login',
                 height=50,
-                font_size='16sp',
+                font_size='15.5sp',
                 elevation=2,
                 on_release=self.do_login,
             )
@@ -4279,7 +4331,7 @@ class StockApp(MDApp):
                 font_style='Caption',
                 bold=True,
                 theme_text_color='Custom',
-                text_color=(0.36, 0.46, 0.60, 1),
+                text_color=(0.32, 0.44, 0.62, 1),
             )
         )
         screen.add_widget(layout)
@@ -5273,7 +5325,7 @@ class StockApp(MDApp):
 
     def _build_dashboard_screen(self):
         screen = MDScreen(name='dashboard')
-        screen.md_bg_color = (0.95, 0.96, 0.98, 1)
+        screen.md_bg_color = (0.91, 0.94, 0.98, 1)
         layout = MDBoxLayout(orientation='vertical')
 
         self.dash_toolbar = MDCard(
@@ -5282,7 +5334,7 @@ class StockApp(MDApp):
             height=dp(106),
             radius=[0, 0, 20, 20],
             elevation=3,
-            md_bg_color=(0.09, 0.44, 0.84, 1),
+            md_bg_color=(0.05, 0.32, 0.76, 1),
             padding=[dp(12), dp(8), dp(12), dp(10)],
             spacing=dp(8),
         )
@@ -5318,7 +5370,6 @@ class StockApp(MDApp):
 
         actions_hdr = MDBoxLayout(orientation='horizontal', adaptive_width=True, spacing=dp(6), pos_hint={'center_y': 0.5})
         actions_hdr.add_widget(self._ui_icon_pill('map', (1, 1, 1, 0.16), (1, 1, 1, 1), on_release=lambda x: self.open_delivery_map(), size_dp=38, radius=19, icon_size='20sp'))
-        actions_hdr.add_widget(self._ui_icon_pill('cog-outline', (1, 1, 1, 0.16), (1, 1, 1, 1), on_release=lambda x: self.open_ip_settings(), size_dp=38, radius=19, icon_size='20sp'))
         actions_hdr.add_widget(self._ui_icon_pill('logout', (0.86, 0.16, 0.18, 1), (1, 1, 1, 1), on_release=lambda x: self.logout(), size_dp=38, radius=19, icon_size='20sp', border_color=(1, 1, 1, 0.30)))
         top_bar.add_widget(actions_hdr)
         self.dash_toolbar.add_widget(top_bar)
@@ -5391,8 +5442,8 @@ class StockApp(MDApp):
 
         layout.add_widget(self.dash_toolbar)
         scroll = MDScrollView()
-        self.main_dash_content = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(18), padding=dp(15))
-        self.buttons_container = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(14))
+        self.main_dash_content = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(16), padding=dp(14))
+        self.buttons_container = MDBoxLayout(orientation='vertical', adaptive_height=True, spacing=dp(16))
         self.main_dash_content.add_widget(self.buttons_container)
 
         self.stats_card_container = MDCard(
@@ -5401,8 +5452,8 @@ class StockApp(MDApp):
             adaptive_height=True,
             padding=dp(15),
             radius=[20],
-            elevation=1,
-            md_bg_color=(1, 1, 1, 1),
+            elevation=2,
+            md_bg_color=(0.95, 0.94, 0.99, 1),
         )
         self.main_dash_content.add_widget(self.stats_card_container)
         scroll.add_widget(self.main_dash_content)
@@ -5493,17 +5544,44 @@ class StockApp(MDApp):
             c_ca = ((0.95, 0.86, 0.96, 1), (0.6, 0.0, 0.42, 1))
 
             is_truck_mode = self.user_sales_mode == LOC_TRUCK
-            has_multiple_stores = self.store.exists('servers_config') and len(self.store.get('servers_config').get('list', [])) > 1
+            servers_raw = (
+                self.store.get('servers_config').get('list', [])
+                if (self.store and self.store.exists('servers_config'))
+                else []
+            )
+            valid_stores = [
+                s for s in (servers_raw if isinstance(servers_raw, list) else [])
+                if isinstance(s, dict)
+                and (
+                    str(s.get('local_ip', '')).strip()
+                    or str(s.get('ext_ip', '')).strip()
+                    or str(s.get('name', '')).strip()
+                )
+            ]
+            has_multiple_stores = len(valid_stores) > 1
+
+            ops_card = MDCard(
+                orientation='vertical',
+                padding=[dp(12), dp(12)],
+                spacing=dp(10),
+                radius=[20],
+                md_bg_color=(0.99, 0.995, 1.0, 1),
+                line_color=(0.78, 0.86, 0.96, 1),
+                line_width=1.1,
+                elevation=2,
+                size_hint_y=None,
+                adaptive_height=True,
+            )
 
             if self.is_seller_mode:
-                self.buttons_container.add_widget(self._create_dash_btn('cart', 'BON DE VENTE', c_bv[0], c_bv[1], lambda x: self.open_mode('sale')))
+                ops_card.add_widget(self._create_dash_btn('cart', 'BON DE VENTE', c_bv[0], c_bv[1], lambda x: self.open_mode('sale')))
                 if is_truck_mode:
-                    self.buttons_container.add_widget(self._create_dash_btn('truck-delivery', 'DEMANDE DE STOCK', (0.86, 0.93, 1, 1), (0.09, 0.44, 0.84, 1), lambda x: self.open_mode('request_stock')))
+                    ops_card.add_widget(self._create_dash_btn('truck-delivery', 'DEMANDE DE STOCK', (0.86, 0.93, 1, 1), (0.09, 0.44, 0.84, 1), lambda x: self.open_mode('request_stock')))
                 grid = MDGridLayout(cols=2, spacing=dp(10), adaptive_height=True)
                 grid.add_widget(self._create_dash_btn('keyboard-return', 'RETOUR CLIENT', c_rc[0], c_rc[1], lambda x: self.open_mode('return_sale')))
                 grid.add_widget(self._create_dash_btn('account-group', 'CLIENTS', c_cl[0], c_cl[1], lambda x: self.open_entity_manager('account')))
-                self.buttons_container.add_widget(grid)
-                self.buttons_container.add_widget(self._create_dash_btn('book-open-page-variant', 'CATALOGUE', c_ca[0], c_ca[1], self.open_catalogue_browser))
+                ops_card.add_widget(grid)
+                ops_card.add_widget(self._create_dash_btn('book-open-page-variant', 'CATALOGUE', c_ca[0], c_ca[1], self.open_catalogue_browser))
             else:
                 grid = MDGridLayout(cols=2, spacing=dp(10), adaptive_height=True)
                 grid.add_widget(self._create_dash_btn('cart', 'BON DE VENTE', c_bv[0], c_bv[1], lambda x: self.open_mode('sale')))
@@ -5520,86 +5598,174 @@ class StockApp(MDApp):
                 grid.add_widget(self._create_dash_btn('database-edit', 'PRODUITS', c_pr[0], c_pr[1], lambda x: self.open_mode('manage_products')))
                 grid.add_widget(self._create_dash_btn('account-group', 'CLIENTS', c_cl[0], c_cl[1], lambda x: self.open_entity_manager('account')))
                 grid.add_widget(self._create_dash_btn('truck-delivery', 'FOURNISSEURS', c_fo[0], c_fo[1], lambda x: self.open_entity_manager('supplier')))
-                self.buttons_container.add_widget(grid)
+                ops_card.add_widget(grid)
 
                 grid_bottom = MDGridLayout(cols=2, spacing=dp(10), adaptive_height=True)
                 grid_bottom.add_widget(self._create_dash_btn('cash-minus', 'DÉPENSES & CHARGES', c_de[0], c_de[1], lambda x: self.open_add_expense_dialog()))
                 grid_bottom.add_widget(self._create_dash_btn('book-open-page-variant', 'CATALOGUE', c_ca[0], c_ca[1], self.open_catalogue_browser))
-                self.buttons_container.add_widget(grid_bottom)
+                ops_card.add_widget(grid_bottom)
+
+            self.buttons_container.add_widget(ops_card)
 
             if has_multiple_stores and not self.is_seller_mode:
+                multi_blue = (0.05, 0.32, 0.76, 1)
                 multi_card = MDCard(
                     orientation='vertical',
                     padding=[dp(14), dp(14)],
-                    spacing=dp(12),
-                    radius=[18],
-                    md_bg_color=(1, 1, 1, 1),
-                    line_color=(0.88, 0.90, 0.94, 1),
-                    line_width=1,
-                    elevation=0,
+                    spacing=dp(11),
+                    radius=[20],
+                    md_bg_color=(0.89, 0.93, 0.99, 1),
+                    line_color=(0.66, 0.78, 0.95, 1),
+                    line_width=1.2,
+                    elevation=2,
                     size_hint_y=None,
                     adaptive_height=True,
                 )
-                header_multi = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(38), spacing=dp(8))
-                header_multi.add_widget(self._ui_icon_pill('server-network', (0.90, 0.95, 1, 1), (0.09, 0.44, 0.84, 1), size_dp=34, radius=10, icon_size='19sp'))
-                header_multi.add_widget(MDLabel(text='MULTI-MAGASINS', font_name='RobotoBold', font_size='13.5sp', theme_text_color='Primary', size_hint_x=1, pos_hint={'center_y': 0.5}))
+
+                header_multi = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(42), spacing=dp(8))
+                header_multi.add_widget(
+                    self._ui_icon_pill(
+                        'server-network',
+                        multi_blue,
+                        (1, 1, 1, 1),
+                        size_dp=38,
+                        radius=12,
+                        icon_size='20sp',
+                    )
+                )
+
+                title_col = MDBoxLayout(
+                    orientation='vertical',
+                    size_hint_x=1,
+                    adaptive_height=True,
+                    spacing=dp(1),
+                    pos_hint={'center_y': 0.5},
+                )
+                lbl_multi_title = MDLabel(
+                    text='MULTI-MAGASINS',
+                    font_name='RobotoBold',
+                    font_size='13.5sp',
+                    theme_text_color='Custom',
+                    text_color=(0.06, 0.16, 0.36, 1),
+                    max_lines=1,
+                    shorten=False,
+                    shorten_from='right',
+                    size_hint_y=None,
+                    height=dp(19),
+                )
+
+                def _fit_multi_title(*_):
+                    if title_col.width <= 0:
+                        return
+                    mw = max(dp(20), title_col.width - dp(2))
+                    sp = 13.5
+                    lbl_multi_title.shorten = False
+                    lbl_multi_title.text_size = (None, None)
+                    lbl_multi_title.font_size = f'{sp}sp'
+                    lbl_multi_title.texture_update()
+                    while lbl_multi_title.texture_size[0] > mw and sp > 10.5:
+                        sp = max(10.5, sp - 0.5)
+                        lbl_multi_title.font_size = f'{sp}sp'
+                        lbl_multi_title.texture_update()
+                    lbl_multi_title.text_size = (mw, dp(19))
+                    if lbl_multi_title.texture_size[0] > mw:
+                        lbl_multi_title.shorten = True
+
+                title_col.bind(width=_fit_multi_title)
+                Clock.schedule_once(_fit_multi_title, 0)
+
+                lbl_multi_sub = MDLabel(
+                    text=f'{len(valid_stores)} magasins actifs',
+                    font_size='11sp',
+                    bold=True,
+                    theme_text_color='Custom',
+                    text_color=(0.24, 0.40, 0.65, 1),
+                    max_lines=1,
+                    shorten=True,
+                    size_hint_y=None,
+                    height=dp(15),
+                )
+                title_col.add_widget(lbl_multi_title)
+                title_col.add_widget(lbl_multi_sub)
+                header_multi.add_widget(title_col)
+
                 btn_m_hist = self._ui_card_btn(
                     'HISTORIQUE',
-                    (0.94, 0.91, 1, 1),
-                    text_color=(0.42, 0.14, 0.68, 1),
+                    (1, 1, 1, 1),
+                    text_color=multi_blue,
                     icon='history',
-                    height=34,
-                    radius=10,
-                    font_size='11.5sp',
+                    height=36,
+                    radius=12,
+                    font_size='11sp',
+                    border_color=(0.60, 0.74, 0.94, 1),
+                    elevation=1,
                     on_release=lambda x: self.open_remote_transfer_selector('remote_history'),
                 )
                 btn_m_hist.size_hint_x = None
-                btn_m_hist.width = dp(132)
+                btn_m_hist.width = dp(118)
+                btn_m_hist.padding = [dp(10), 0]
+                btn_m_hist.spacing = dp(4)
+                if getattr(btn_m_hist, '_ico', None):
+                    btn_m_hist._ico.font_size = '16sp'
+                    btn_m_hist._ico.size = (dp(17), dp(17))
                 header_multi.add_widget(btn_m_hist)
                 multi_card.add_widget(header_multi)
-                multi_card.add_widget(MDSeparator(height=dp(1), color=(0.90, 0.92, 0.95, 1)))
+                multi_card.add_widget(MDSeparator(height=dp(1), color=(0.76, 0.84, 0.95, 1)))
 
                 def _modern_action(icon, text, color_icon, color_bg, action):
                     c = MDCard(
                         orientation='vertical',
-                        padding=[dp(4), dp(10), dp(4), dp(8)],
+                        padding=[dp(4), dp(9), dp(4), dp(7)],
                         spacing=dp(5),
                         radius=[14],
                         ripple_behavior=True,
                         on_release=action,
                         md_bg_color=color_bg,
-                        line_color=(color_icon[0], color_icon[1], color_icon[2], 0.18),
+                        line_color=(color_icon[0], color_icon[1], color_icon[2], 0.26),
                         line_width=1,
                         elevation=0,
                         size_hint_y=None,
-                        height=dp(80),
+                        height=dp(78),
                     )
-                    c.add_widget(MDIcon(icon=icon, font_size='26sp', pos_hint={'center_x': 0.5}, theme_text_color='Custom', text_color=color_icon))
+                    badge = self._ui_icon_pill(
+                        icon,
+                        (1, 1, 1, 0.92),
+                        color_icon,
+                        size_dp=34,
+                        radius=17,
+                        icon_size='19sp',
+                    )
+                    badge.pos_hint = {'center_x': 0.5}
+                    c.add_widget(badge)
                     lbl_act = MDLabel(
                         text=text,
                         halign='center',
                         valign='middle',
                         font_name='RobotoBold',
-                        font_size='11.5sp',
+                        font_size='11sp',
                         theme_text_color='Custom',
-                        text_color=(0.15, 0.17, 0.22, 1),
+                        text_color=(0.12, 0.16, 0.24, 1),
                         max_lines=1,
                         shorten=False,
+                        shorten_from='right',
                     )
 
                     def _fit_mod_lbl(*_):
                         if c.width <= 0:
                             return
                         mw = max(dp(16), c.width - dp(8))
-                        sp = 11.5
+                        sp = 11.0
+                        lbl_act.shorten = False
                         lbl_act.text_size = (None, None)
                         lbl_act.font_size = f'{sp}sp'
                         lbl_act.texture_update()
-                        while lbl_act.texture_size[0] > mw and sp > 9.0:
-                            sp = max(9.0, sp - 0.5)
+                        while lbl_act.texture_size[0] > mw and sp > 8.5:
+                            sp = max(8.5, sp - 0.5)
                             lbl_act.font_size = f'{sp}sp'
                             lbl_act.texture_update()
                         lbl_act.text_size = (mw, None)
+                        if lbl_act.texture_size[0] > mw:
+                            lbl_act.shorten = True
 
                     c.bind(width=_fit_mod_lbl)
                     Clock.schedule_once(_fit_mod_lbl, 0)
@@ -5607,23 +5773,24 @@ class StockApp(MDApp):
                     return c
 
                 row_tr = MDBoxLayout(orientation='horizontal', spacing=dp(8), adaptive_height=True)
-                row_tr.add_widget(_modern_action('package-up', 'ENVOYER', (0.09, 0.44, 0.84, 1), (0.91, 0.95, 1, 1), lambda x: self.open_remote_transfer_selector('remote_transfer_out')))
-                row_tr.add_widget(_modern_action('package-down', 'RECEVOIR', (0.04, 0.58, 0.25, 1), (0.91, 0.98, 0.93, 1), lambda x: self.open_remote_transfer_selector('remote_transfer_in')))
-                row_tr.add_widget(_modern_action('sync-circle', 'ÉCHANGE', (0.88, 0.46, 0.0, 1), (1, 0.96, 0.88, 1), lambda x: self.open_remote_transfer_selector('remote_exchange')))
+                row_tr.add_widget(_modern_action('package-up', 'ENVOYER', (0.07, 0.40, 0.82, 1), (0.97, 0.99, 1, 1), lambda x: self.open_remote_transfer_selector('remote_transfer_out')))
+                row_tr.add_widget(_modern_action('package-down', 'RECEVOIR', (0.04, 0.58, 0.25, 1), (0.94, 0.99, 0.95, 1), lambda x: self.open_remote_transfer_selector('remote_transfer_in')))
+                row_tr.add_widget(_modern_action('sync-circle', 'ÉCHANGE', (0.86, 0.44, 0.0, 1), (1, 0.97, 0.90, 1), lambda x: self.open_remote_transfer_selector('remote_exchange')))
                 multi_card.add_widget(row_tr)
 
                 row_ret = MDBoxLayout(orientation='horizontal', spacing=dp(8), adaptive_height=True)
-                row_ret.add_widget(_modern_action('arrow-u-left-top', 'RETOUR CLIENT', (0.82, 0.12, 0.12, 1), (1, 0.92, 0.92, 1), lambda x: self.open_remote_transfer_selector('remote_return_client')))
-                row_ret.add_widget(_modern_action('arrow-u-right-top', 'RETOUR FOURNISSEUR', (0.58, 0.15, 0.68, 1), (0.96, 0.92, 1, 1), lambda x: self.open_remote_transfer_selector('remote_return_supplier')))
+                row_ret.add_widget(_modern_action('arrow-u-left-top', 'RETOUR CLIENT', (0.82, 0.12, 0.14, 1), (1, 0.94, 0.94, 1), lambda x: self.open_remote_transfer_selector('remote_return_client')))
+                row_ret.add_widget(_modern_action('arrow-u-right-top', 'RETOUR FOURNISSEUR', (0.52, 0.14, 0.68, 1), (0.96, 0.93, 1, 1), lambda x: self.open_remote_transfer_selector('remote_return_supplier')))
                 multi_card.add_widget(row_ret)
 
                 multi_card.add_widget(
                     self._ui_card_btn(
                         'CONSULTER LE STOCK DISTANT',
-                        (0.15, 0.38, 0.62, 1),
+                        multi_blue,
                         icon='eye-outline',
                         height=46,
-                        font_size='13.5sp',
+                        radius=12,
+                        font_size='13sp',
                         elevation=1,
                         on_release=lambda x: self.open_remote_transfer_selector('remote_stock_view'),
                     )
@@ -5631,10 +5798,11 @@ class StockApp(MDApp):
                 multi_card.add_widget(
                     self._ui_card_btn(
                         'SYNCHRONISER LES ARTICLES',
-                        (0.12, 0.15, 0.22, 1),
+                        (0.10, 0.17, 0.30, 1),
                         icon='cloud-sync',
                         height=46,
-                        font_size='13.5sp',
+                        radius=12,
+                        font_size='13sp',
                         elevation=1,
                         on_release=self.open_sync_articles_dialog,
                     )
@@ -5642,25 +5810,25 @@ class StockApp(MDApp):
                 self.buttons_container.add_widget(multi_card)
 
             self.stats_card_container.clear_widgets()
-            self.stats_card_container.md_bg_color = (1, 1, 1, 1)
-            self.stats_card_container.elevation = 0
-            self.stats_card_container.line_color = (0.88, 0.90, 0.94, 1)
-            self.stats_card_container.line_width = 1
+            self.stats_card_container.md_bg_color = (0.95, 0.94, 0.99, 1)
+            self.stats_card_container.elevation = 2
+            self.stats_card_container.line_color = (0.80, 0.78, 0.93, 1)
+            self.stats_card_container.line_width = 1.2
             self.stats_card_container.radius = [20]
             self.stats_card_container.size_hint_y = None
             self.stats_card_container.adaptive_height = True
             self.stats_card_container.padding = dp(14)
-            self.stats_card_container.spacing = dp(12)
+            self.stats_card_container.spacing = dp(11)
 
             header_box = MDBoxLayout(orientation='vertical', size_hint_y=None, adaptive_height=True, spacing=dp(10))
             title_row = MDBoxLayout(orientation='horizontal', size_hint_y=None, adaptive_height=True, spacing=dp(8))
             title_row.add_widget(
                 self._ui_icon_pill(
                     'chart-areaspline',
-                    (0.90, 0.95, 1, 1),
-                    (0.09, 0.44, 0.84, 1),
-                    size_dp=32,
-                    radius=10,
+                    (0.36, 0.24, 0.76, 1),
+                    (1, 1, 1, 1),
+                    size_dp=34,
+                    radius=11,
                     icon_size='19sp',
                 )
             )
@@ -5669,7 +5837,8 @@ class StockApp(MDApp):
                 font_style='Subtitle1',
                 halign='left',
                 bold=True,
-                theme_color='Primary',
+                theme_color='Custom',
+                text_color=(0.14, 0.12, 0.30, 1),
                 min_h=24,
             )
             self.lbl_dashboard_date.font_size = '16sp'
@@ -5683,20 +5852,50 @@ class StockApp(MDApp):
                     on_calendar=self.open_admin_stats_date_picker,
                     include_all_time=True,
                 )
+                tabs_container.md_bg_color = (1, 1, 1, 0.92)
+                tabs_container.line_color = (0.82, 0.80, 0.93, 1)
                 header_box.add_widget(tabs_container)
             else:
                 self.dash_period_btns = None
             self.stats_card_container.add_widget(header_box)
 
+            def _make_pdf_pill(box_dp: float = 30, icon_sp: str = '19sp', radius_dp: float = 9):
+                pill = MDCard(
+                    size_hint=(None, None),
+                    size=(dp(box_dp), dp(box_dp)),
+                    radius=[dp(radius_dp)],
+                    elevation=1,
+                    md_bg_color=(1, 0.94, 0.94, 1),
+                    line_color=(0.90, 0.66, 0.66, 1),
+                    line_width=1,
+                    pos_hint={'center_y': 0.5},
+                )
+                fl = MDFloatLayout()
+                fl.add_widget(
+                    MDIcon(
+                        icon='file-pdf-box',
+                        theme_text_color='Custom',
+                        text_color=(0.82, 0.14, 0.14, 1),
+                        font_size=icon_sp,
+                        size_hint=(None, None),
+                        size=(dp(box_dp * 0.72), dp(box_dp * 0.72)),
+                        halign='center',
+                        valign='middle',
+                        pos_hint={'center_x': 0.5, 'center_y': 0.5},
+                    )
+                )
+                pill.add_widget(fl)
+                return pill
+
             is_admin = not self.is_seller_mode
             hero_caisse = MDCard(
-                orientation='horizontal',
-                padding=[dp(14), dp(12)],
-                spacing=dp(12),
+                orientation='vertical',
+                padding=[dp(12), dp(9)],
+                spacing=dp(4),
                 radius=[16],
-                md_bg_color=(0.90, 0.98, 0.92, 1),
-                line_color=(0.04, 0.58, 0.22, 0.30),
-                line_width=1.1,
+                md_bg_color=(0.88, 0.98, 0.91, 1),
+                line_color=(0.04, 0.58, 0.22, 0.36),
+                line_width=1.2,
                 elevation=0,
                 size_hint_y=None,
                 adaptive_height=True,
@@ -5705,48 +5904,82 @@ class StockApp(MDApp):
             if is_admin:
                 hero_caisse.bind(on_release=lambda x: self.download_report_mobile('net_caisse'))
 
-            hero_caisse.add_widget(self._ui_icon_pill('cash-multiple', (1, 1, 1, 0.95), (0.04, 0.58, 0.22, 1), size_dp=48, radius=24, icon_size='26sp'))
-            hero_txt = MDBoxLayout(orientation='vertical', size_hint_x=1, adaptive_height=True, pos_hint={'center_y': 0.5}, spacing=dp(3))
-            hero_txt.add_widget(
-                self._ui_wrap_label(
-                    'TOTAL EN CAISSE',
-                    font_style='Caption',
+            hero_top = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(32), spacing=dp(8))
+            hero_top.add_widget(self._ui_icon_pill('cash-multiple', (1, 1, 1, 0.96), (0.04, 0.58, 0.22, 1), size_dp=30, radius=15, icon_size='18sp'))
+            hero_top.add_widget(
+                MDLabel(
+                    text='TOTAL EN CAISSE',
+                    font_size='13.5sp',
                     bold=True,
-                    theme_color='Custom',
-                    text_color=(0.04, 0.45, 0.18, 1),
-                    min_h=16,
+                    theme_text_color='Custom',
+                    text_color=(0.04, 0.44, 0.17, 1),
+                    valign='middle',
+                    pos_hint={'center_y': 0.5},
                 )
             )
-            hero_sub = self._ui_wrap_label(
-                'Ventes payées + Versements - Dépenses',
-                font_style='Caption',
-                theme_color='Secondary',
-                min_h=16,
-            )
-            hero_sub.font_size = '11sp'
-            hero_txt.add_widget(hero_sub)
+            if is_admin:
+                hero_top.add_widget(_make_pdf_pill(box_dp=32, icon_sp='20sp', radius_dp=9))
+            hero_caisse.add_widget(hero_top)
+
             self.lbl_caisse = MDLabel(
                 text='0,00 DA',
                 font_style='H5',
+                font_size='24sp',
                 bold=True,
+                halign='center',
+                valign='middle',
                 theme_text_color='Custom',
-                text_color=(0.04, 0.52, 0.20, 1),
-                adaptive_height=True,
+                text_color=(0.03, 0.50, 0.18, 1),
+                size_hint_y=None,
+                height=dp(32),
+                max_lines=1,
             )
-            hero_txt.add_widget(self.lbl_caisse)
-            hero_caisse.add_widget(hero_txt)
-            if is_admin:
-                hero_caisse.add_widget(
-                    self._ui_icon_pill(
-                        'file-pdf-box',
-                        (1, 0.92, 0.92, 1),
-                        (0.82, 0.14, 0.14, 1),
-                        size_dp=36,
-                        radius=10,
-                        icon_size='22sp',
-                        border_color=(0.94, 0.76, 0.76, 1),
-                    )
-                )
+            hero_caisse.add_widget(self.lbl_caisse)
+
+            hero_sub_pill = MDCard(
+                orientation='horizontal',
+                size_hint=(1, None),
+                height=dp(22),
+                radius=[7],
+                elevation=0,
+                md_bg_color=(1, 1, 1, 0.68),
+                line_color=(0.04, 0.58, 0.22, 0.16),
+                line_width=1,
+                padding=[dp(8), 0],
+            )
+            hero_sub = MDLabel(
+                text='Ventes payées + Versements - Dépenses',
+                font_size='11sp',
+                bold=True,
+                halign='center',
+                valign='middle',
+                theme_text_color='Custom',
+                text_color=(0.14, 0.38, 0.22, 1),
+                max_lines=1,
+                shorten=False,
+            )
+
+            def _fit_hero_sub(*_):
+                if hero_sub_pill.width <= 0:
+                    return
+                mw = max(dp(40), hero_sub_pill.width - dp(16))
+                sp = 11.0
+                hero_sub.shorten = False
+                hero_sub.text_size = (None, None)
+                hero_sub.font_size = f'{sp}sp'
+                hero_sub.texture_update()
+                while hero_sub.texture_size[0] > mw and sp > 8.5:
+                    sp = max(8.5, sp - 0.5)
+                    hero_sub.font_size = f'{sp}sp'
+                    hero_sub.texture_update()
+                hero_sub.text_size = (mw, None)
+                if hero_sub.texture_size[0] > mw:
+                    hero_sub.shorten = True
+
+            hero_sub_pill.bind(width=_fit_hero_sub)
+            Clock.schedule_once(_fit_hero_sub, 0)
+            hero_sub_pill.add_widget(hero_sub)
+            hero_caisse.add_widget(hero_sub_pill)
             self.stats_card_container.add_widget(hero_caisse)
 
             if is_admin:
@@ -5755,11 +5988,11 @@ class StockApp(MDApp):
                 def _stat_card(icon, title, attr_name, color_bg, color_icon, on_tap=None, has_pdf: bool = False):
                     c = MDCard(
                         orientation='vertical',
-                        padding=[dp(10), dp(10)],
-                        spacing=dp(8),
+                        padding=[dp(10), dp(9)],
+                        spacing=dp(6),
                         radius=[15],
                         md_bg_color=color_bg,
-                        line_color=(color_icon[0], color_icon[1], color_icon[2], 0.24),
+                        line_color=(color_icon[0], color_icon[1], color_icon[2], 0.26),
                         line_width=1,
                         elevation=0,
                         size_hint_y=None,
@@ -5769,14 +6002,14 @@ class StockApp(MDApp):
                     if on_tap:
                         c.bind(on_release=on_tap)
                     top = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(32), spacing=dp(6))
-                    top.add_widget(self._ui_icon_pill(icon, (1, 1, 1, 0.92), color_icon, size_dp=28, radius=14, icon_size='16sp'))
+                    top.add_widget(self._ui_icon_pill(icon, (1, 1, 1, 0.94), color_icon, size_dp=26, radius=13, icon_size='15sp'))
                     lbl_t = self._ui_wrap_label(
                         title,
                         font_style='Caption',
                         halign='left',
                         bold=True,
                         theme_color='Custom',
-                        text_color=(0.24, 0.27, 0.34, 1),
+                        text_color=(0.22, 0.25, 0.32, 1),
                         min_h=16,
                     )
                     lbl_t.font_size = '11.5sp'
@@ -5784,17 +6017,7 @@ class StockApp(MDApp):
                     lbl_t.pos_hint = {'center_y': 0.5}
                     top.add_widget(lbl_t)
                     if has_pdf:
-                        top.add_widget(
-                            MDIcon(
-                                icon='file-pdf-box',
-                                theme_text_color='Custom',
-                                text_color=(0.82, 0.14, 0.14, 1),
-                                font_size='20sp',
-                                size_hint=(None, None),
-                                size=(dp(20), dp(20)),
-                                pos_hint={'center_y': 0.5},
-                            )
-                        )
+                        top.add_widget(_make_pdf_pill(box_dp=28, icon_sp='18sp', radius_dp=8))
                     val_lbl = MDLabel(
                         text='0,00 DA',
                         halign='center',
@@ -5811,12 +6034,12 @@ class StockApp(MDApp):
                     c.add_widget(val_lbl)
                     return c
 
-                stats_grid.add_widget(_stat_card('check-decagram', 'Ventes Payées', 'lbl_ventes_payees', (0.91, 0.96, 1.0, 1), (0.09, 0.44, 0.84, 1), on_tap=lambda x: self.download_report_mobile('ventes_payees'), has_pdf=True))
-                stats_grid.add_widget(_stat_card('clock-outline', 'Dettes Ventes', 'lbl_dettes_ventes', (1.0, 0.92, 0.92, 1), (0.82, 0.12, 0.12, 1), on_tap=lambda x: self.download_report_mobile('dettes_ventes'), has_pdf=True))
-                stats_grid.add_widget(_stat_card('chart-line-variant', 'Bénéfice Net', 'lbl_total_profit', (0.90, 0.98, 0.95, 1), (0.04, 0.56, 0.35, 1)))
-                stats_grid.add_widget(_stat_card('cash-remove', 'Dépenses', 'lbl_total_depenses', (1.0, 0.95, 0.88, 1), (0.88, 0.42, 0, 1)))
-                stats_grid.add_widget(_stat_card('account-cash', 'Créances Clients', 'lbl_total_creance', (0.95, 0.91, 1.0, 1), (0.52, 0.12, 0.68, 1)))
-                stats_grid.add_widget(_stat_card('truck-fast', 'Dettes Fournisseurs', 'lbl_total_dette', (1.0, 0.90, 0.90, 1), (0.8, 0.12, 0.16, 1)))
+                stats_grid.add_widget(_stat_card('check-decagram', 'Ventes Payées', 'lbl_ventes_payees', (0.93, 0.97, 1.0, 1), (0.09, 0.44, 0.84, 1), on_tap=lambda x: self.download_report_mobile('ventes_payees'), has_pdf=True))
+                stats_grid.add_widget(_stat_card('clock-outline', 'Dettes Ventes', 'lbl_dettes_ventes', (1.0, 0.94, 0.94, 1), (0.82, 0.12, 0.12, 1), on_tap=lambda x: self.download_report_mobile('dettes_ventes'), has_pdf=True))
+                stats_grid.add_widget(_stat_card('chart-line-variant', 'Bénéfice Net', 'lbl_total_profit', (0.92, 0.99, 0.96, 1), (0.04, 0.56, 0.35, 1)))
+                stats_grid.add_widget(_stat_card('cash-remove', 'Dépenses', 'lbl_total_depenses', (1.0, 0.96, 0.90, 1), (0.88, 0.42, 0, 1)))
+                stats_grid.add_widget(_stat_card('account-cash', 'Créances Clients', 'lbl_total_creance', (0.97, 0.94, 1.0, 1), (0.52, 0.12, 0.68, 1)))
+                stats_grid.add_widget(_stat_card('truck-fast', 'Dettes Fournisseurs', 'lbl_total_dette', (1.0, 0.93, 0.94, 1), (0.8, 0.12, 0.16, 1)))
                 self.stats_card_container.add_widget(stats_grid)
 
             self.check_and_load_stats()
@@ -12570,6 +12793,15 @@ class StockApp(MDApp):
         UrlRequest(url, on_success=_on_ok, on_failure=lambda r, e: self.notify('Erreur chargement détails', 'error'), on_error=lambda r, e: self.notify('Erreur connexion', 'error'))
 
     def show_server_transaction_details(self, header_data: dict, result: dict):
+        from kivy.uix.recycleboxlayout import RecycleBoxLayout
+
+        if getattr(self, 'srv_dialog', None):
+            try:
+                self.srv_dialog.dismiss()
+            except Exception:
+                pass
+            self.srv_dialog = None
+
         items = result.get('items', [])
         real_paid = result.get('paid_amount')
         if real_paid is None:
@@ -12679,33 +12911,251 @@ class StockApp(MDApp):
             header_box.add_widget(MDLabel(text='Transfert de stock', font_style='Caption', theme_text_color='Hint', adaptive_height=True))
         content.add_widget(header_box)
 
-        scroll = MDScrollView(size_hint_y=1, bar_width=dp(3))
-        list_layout = MDList(padding=[0, dp(2)], spacing=dp(4))
+        if is_from_split and header_data.get('_counterpart_error'):
+            warn_card = MDCard(
+                orientation='horizontal',
+                size_hint=(1, None),
+                height=dp(32),
+                radius=[10],
+                elevation=0,
+                md_bg_color=(1, 0.95, 0.86, 1),
+                line_color=(0.90, 0.62, 0.14, 0.55),
+                line_width=1,
+                padding=[dp(10), 0],
+                spacing=dp(6),
+            )
+            warn_card.add_widget(MDIcon(icon='alert-circle-outline', theme_text_color='Custom', text_color=(0.85, 0.45, 0, 1), font_size='17sp', size_hint=(None, None), size=(dp(18), dp(18)), pos_hint={'center_y': 0.5}))
+            warn_card.add_widget(MDLabel(text="Impossible de comparer (autre bon inaccessible)", font_style='Caption', bold=True, theme_text_color='Custom', text_color=(0.75, 0.38, 0, 1), valign='middle'))
+            content.add_widget(warn_card)
+
+        counterpart_items = header_data.get('_counterpart_items') if is_from_split else None
+        cur_qty_map = {}
+        other_qty_map = {}
+        other_name_map = {}
+        if counterpart_items is not None:
+            use_bc_cmp = (
+                all(str(x.get('barcode', '') or '').strip() for x in (items or []))
+                and all(str(x.get('barcode', '') or '').strip() for x in (counterpart_items or []))
+            )
+
+            def _cmp_key(it_obj: dict):
+                bc = str(it_obj.get('barcode', '') or '').strip()
+                nm = ' '.join(str(it_obj.get('name', '') or '').strip().lower().split())
+                return ('bc', bc) if (use_bc_cmp and bc) else ('nm', nm)
+
+            for it_c in (items or []):
+                ck = _cmp_key(it_c)
+                cur_qty_map[ck] = cur_qty_map.get(ck, Decimal('0')) + FinancialEngine.to_decimal(it_c.get('qty', 0))
+            for it_o in (counterpart_items or []):
+                ok = _cmp_key(it_o)
+                other_qty_map[ok] = other_qty_map.get(ok, Decimal('0')) + FinancialEngine.to_decimal(it_o.get('qty', 0))
+                if ok not in other_name_map:
+                    other_name_map[ok] = str(it_o.get('name', '') or '')
+
+        rv_rows = []
         if items:
             for item in items:
                 qty = FinancialEngine.to_decimal(item.get('qty', 0))
                 price = FinancialEngine.to_decimal(item.get('price', 0))
                 total_line = FinancialEngine.quantize_money(qty * price)
-                item_box = MDBoxLayout(orientation='vertical', adaptive_height=True, padding=[dp(10), dp(8)], spacing=dp(3))
-                lbl_prod = self._ui_wrap_label(self.fix_text(item.get('name', '')), font_style='Subtitle1', bold=True, theme_color='Primary', min_h=22)
-                lbl_prod.max_lines = 2
-                item_box.add_widget(lbl_prod)
+
+                mismatch_reason = ''
+                if counterpart_items is not None:
+                    ck = _cmp_key(item)
+                    if ck not in other_qty_map:
+                        mismatch_reason = "Absent dans l'autre bon"
+                    elif abs(cur_qty_map.get(ck, Decimal('0')) - other_qty_map[ck]) > Decimal('0.0001'):
+                        mismatch_reason = f'Écart Qté (Autre : {FinancialEngine.format_qty(other_qty_map[ck])})'
+
                 if is_transfer or prefix in (DOC_BE, DOC_BS, DOC_DP):
-                    item_box.add_widget(MDLabel(text=f'Qté : {FinancialEngine.format_qty(qty)}', theme_text_color='Custom', text_color=(0, 0.4, 0.8, 1), bold=True, adaptive_height=True))
+                    sub_txt = f'Qté : {FinancialEngine.format_qty(qty)}'
+                    sub_col = [0.0, 0.4, 0.8, 1]
                 else:
-                    item_box.add_widget(MDLabel(text=f'{FinancialEngine.format_qty(qty)} x {FinancialEngine.format_money(price)} = {FinancialEngine.format_money(total_line)}', theme_text_color='Secondary', font_style='Body2', bold=True, adaptive_height=True))
-                list_layout.add_widget(item_box)
-                list_layout.add_widget(MDSeparator(height=dp(1), color=(0.91, 0.92, 0.94, 1)))
+                    sub_txt = f'{FinancialEngine.format_qty(qty)} x {FinancialEngine.format_money(price)} = {FinancialEngine.format_money(total_line)}'
+                    sub_col = [0.42, 0.46, 0.52, 1]
+
+                rv_rows.append({
+                    'item_title': self.fix_text(item.get('name', '')),
+                    'item_sub': sub_txt,
+                    'sub_color': sub_col,
+                    'err_text': mismatch_reason,
+                    'is_info': False,
+                })
+
+            if counterpart_items is not None:
+                for ok, o_qty in other_qty_map.items():
+                    if ok not in cur_qty_map:
+                        rv_rows.append({
+                            'item_title': self.fix_text(other_name_map.get(ok, '')),
+                            'item_sub': f'Qté autre bon : {FinancialEngine.format_qty(o_qty)}',
+                            'sub_color': [0.42, 0.46, 0.52, 1],
+                            'err_text': "Manquant dans ce bon",
+                            'is_info': False,
+                        })
+        elif counterpart_items is not None and other_qty_map:
+            for ok, o_qty in other_qty_map.items():
+                rv_rows.append({
+                    'item_title': self.fix_text(other_name_map.get(ok, '')),
+                    'item_sub': f'Qté autre bon : {FinancialEngine.format_qty(o_qty)}',
+                    'sub_color': [0.42, 0.46, 0.52, 1],
+                    'err_text': "Manquant dans ce bon",
+                    'is_info': False,
+                })
         elif is_financial_op:
-            note_card = MDCard(orientation='horizontal', size_hint=(1, None), adaptive_height=True, radius=[10], elevation=0, md_bg_color=(0.96, 0.97, 0.98, 1), padding=[dp(12), dp(12)], spacing=dp(10))
-            note_card.add_widget(MDIcon(icon='note-text-outline', theme_text_color='Secondary', font_size='20sp', size_hint=(None, None), size=(dp(22), dp(22)), pos_hint={'center_y': 0.5}))
             note_txt = str(header_data.get('desc', '')).strip() or 'Opération financière (Caisse)'
-            note_card.add_widget(self._ui_wrap_label(self.fix_text(note_txt), font_style='Body2', bold=True, theme_color='Primary', min_h=20))
-            list_layout.add_widget(note_card)
+            rv_rows.append({
+                'item_title': self.fix_text(note_txt),
+                'item_sub': 'Opération financière',
+                'sub_color': [0.42, 0.46, 0.52, 1],
+                'err_text': '',
+                'is_info': True,
+            })
         else:
-            list_layout.add_widget(MDLabel(text='Aucun article', halign='center', theme_text_color='Hint', size_hint_y=None, height=dp(40)))
-        scroll.add_widget(list_layout)
-        content.add_widget(scroll)
+            rv_rows.append({
+                'item_title': 'Aucun article',
+                'item_sub': '',
+                'sub_color': [0.5, 0.5, 0.5, 1],
+                'err_text': '',
+                'is_info': True,
+            })
+
+        class _DetailsItemRow(RecycleDataViewBehavior, MDCard):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self.orientation = 'horizontal'
+                self.size_hint_y = None
+                self.height = dp(86)
+                self.radius = [10]
+                self.elevation = 0
+                self.line_width = 1
+                self.padding = [dp(10), dp(6), dp(10), dp(6)]
+                self.spacing = dp(8)
+
+                txt_col = MDBoxLayout(orientation='vertical', size_hint_x=1, spacing=dp(2))
+                self.lbl_name = MDLabel(
+                    text='',
+                    font_name='ArabicFont',
+                    font_size='14.5sp',
+                    bold=True,
+                    theme_text_color='Primary',
+                    halign='left',
+                    valign='center',
+                    max_lines=2,
+                    shorten=True,
+                    shorten_from='right',
+                    size_hint_y=1,
+                )
+                self.lbl_name.bind(size=lambda inst, val: setattr(inst, 'text_size', val))
+
+                self.lbl_sub = MDLabel(
+                    text='',
+                    font_name='ArabicFont',
+                    font_size='13sp',
+                    bold=True,
+                    theme_text_color='Custom',
+                    halign='left',
+                    valign='center',
+                    max_lines=1,
+                    shorten=True,
+                    size_hint_y=None,
+                    height=dp(18),
+                )
+                self.lbl_err = MDLabel(
+                    text='',
+                    font_name='ArabicFont',
+                    font_size='11.5sp',
+                    bold=True,
+                    theme_text_color='Custom',
+                    text_color=(0.82, 0.12, 0.14, 1),
+                    halign='left',
+                    valign='center',
+                    max_lines=1,
+                    shorten=True,
+                    size_hint_y=None,
+                    height=0,
+                    opacity=0,
+                )
+                txt_col.add_widget(self.lbl_name)
+                txt_col.add_widget(self.lbl_sub)
+                txt_col.add_widget(self.lbl_err)
+                self.add_widget(txt_col)
+
+                self.x_badge = MDCard(
+                    size_hint=(None, None),
+                    size=(dp(30), dp(30)),
+                    radius=[15],
+                    elevation=0,
+                    md_bg_color=(1, 1, 1, 0.96),
+                    line_color=(0.88, 0.62, 0.62, 1),
+                    line_width=1,
+                    pos_hint={'center_y': 0.5},
+                    opacity=0,
+                )
+                x_fl = MDFloatLayout()
+                x_fl.add_widget(
+                    MDIcon(
+                        icon='close-circle',
+                        theme_text_color='Custom',
+                        text_color=(0.86, 0.12, 0.14, 1),
+                        font_size='22sp',
+                        size_hint=(None, None),
+                        size=(dp(24), dp(24)),
+                        halign='center',
+                        valign='middle',
+                        pos_hint={'center_x': 0.5, 'center_y': 0.5},
+                    )
+                )
+                self.x_badge.add_widget(x_fl)
+                self.add_widget(self.x_badge)
+
+            def refresh_view_attrs(self, rv, index, data):
+                self.index = index
+                err_txt = data.get('err_text', '')
+                has_err = bool(err_txt)
+                is_info = bool(data.get('is_info', False))
+
+                self.lbl_name.text = data.get('item_title', '')
+                self.lbl_name.halign = 'center' if (is_info and not data.get('item_sub')) else 'left'
+                sub_txt = data.get('item_sub', '')
+                self.lbl_sub.text = sub_txt
+                self.lbl_sub.text_color = data.get('sub_color', [0.42, 0.46, 0.52, 1])
+                self.lbl_sub.height = dp(18) if sub_txt else 0
+                self.lbl_sub.opacity = 1 if sub_txt else 0
+
+                if has_err:
+                    self.md_bg_color = (1, 0.93, 0.93, 1)
+                    self.line_color = (0.92, 0.70, 0.70, 1)
+                    self.lbl_err.text = err_txt
+                    self.lbl_err.height = dp(16)
+                    self.lbl_err.opacity = 1
+                    self.x_badge.size = (dp(30), dp(30))
+                    self.x_badge.opacity = 1
+                else:
+                    self.md_bg_color = (0.97, 0.98, 0.99, 1) if is_info else (1, 1, 1, 1)
+                    self.line_color = (0.90, 0.91, 0.94, 1)
+                    self.lbl_err.text = ''
+                    self.lbl_err.height = 0
+                    self.lbl_err.opacity = 0
+                    self.x_badge.size = (0, 0)
+                    self.x_badge.opacity = 0
+
+                return super().refresh_view_attrs(rv, index, {})
+
+        rv_det = _SmoothRecycleView(size_hint=(1, 1))
+        lm_det = RecycleBoxLayout(
+            default_size=(None, dp(86)),
+            default_size_hint=(1, None),
+            size_hint_y=None,
+            orientation='vertical',
+            spacing=dp(5),
+            padding=[dp(2), dp(2)],
+        )
+        lm_det.bind(minimum_height=lm_det.setter('height'))
+        lm_det.viewclass = _DetailsItemRow
+        rv_det.add_widget(lm_det)
+        rv_det.viewclass = _DetailsItemRow
+        content.add_widget(rv_det)
+        self._preserve_rv_scroll_on_append(rv_det, rv_rows, reset=True)
 
         actions = MDBoxLayout(orientation='vertical', spacing=dp(8), size_hint=(1, None), adaptive_height=True, padding=[0, dp(4), 0, 0])
         export_row = MDBoxLayout(orientation='horizontal', spacing=dp(8), size_hint=(1, None), height=dp(44))
@@ -14130,6 +14580,8 @@ class StockApp(MDApp):
         threading.Thread(target=_worker, daemon=True).start()
 
     def show_split_history_dialog(self, target_server: dict, working_url: str):
+        from kivy.uix.recycleboxlayout import RecycleBoxLayout
+
         if getattr(self, 'split_hist_dialog', None):
             self.split_hist_dialog.dismiss()
         self._split_target_server = target_server
@@ -14144,10 +14596,259 @@ class StockApp(MDApp):
         self.remote_name = target_server.get('name', 'Magasin Distant')
         self.remote_pin = target_server.get('pin', '')
 
+        class _SplitHistoryRow(RecycleDataViewBehavior, MDBoxLayout):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self.orientation = 'horizontal'
+                self.size_hint_y = None
+                self.height = dp(115)
+                self.spacing = dp(6)
+                self._left_info = None
+                self._right_info = None
+                self.left_widgets = self._build_side_card('left')
+                self.right_widgets = self._build_side_card('right')
+                self.add_widget(self.left_widgets['card'])
+                self.add_widget(self.right_widgets['card'])
+
+            def _build_side_card(self, side_key: str) -> dict:
+                card = MDCard(
+                    orientation='vertical',
+                    size_hint_y=None,
+                    height=dp(115),
+                    radius=[12],
+                    elevation=0,
+                    ripple_behavior=True,
+                    md_bg_color=(1, 1, 1, 1),
+                    line_color=(0.88, 0.90, 0.94, 1),
+                    line_width=1,
+                    on_release=lambda *a, k=side_key: self._on_side_tap(k),
+                )
+                root_fl = MDFloatLayout()
+
+                doc_box = MDBoxLayout(
+                    orientation='vertical',
+                    size_hint=(1, 1),
+                    pos_hint={'x': 0, 'y': 0},
+                    padding=[dp(5), dp(10), dp(5), dp(8)],
+                )
+                lbl_doc = MDLabel(
+                    text='',
+                    bold=True,
+                    font_style='Subtitle2',
+                    halign='center',
+                    theme_text_color='Custom',
+                    size_hint_y=None,
+                    height=dp(20),
+                )
+                lbl_ref = MDLabel(
+                    text='',
+                    font_style='Caption',
+                    halign='center',
+                    theme_text_color='Custom',
+                    text_color=(0.48, 0.50, 0.56, 1),
+                    size_hint_y=None,
+                    height=dp(15),
+                    shorten=True,
+                )
+                lbl_amt = MDLabel(
+                    text='',
+                    bold=True,
+                    font_style='Subtitle1',
+                    halign='center',
+                    theme_text_color='Custom',
+                    text_color=(0.1, 0.12, 0.16, 1),
+                    size_hint_y=None,
+                    height=dp(25),
+                    max_lines=1,
+                )
+                d_box = MDCard(
+                    size_hint=(None, None),
+                    size=(dp(112), dp(20)),
+                    md_bg_color=(0, 0, 0, 0.06),
+                    radius=[4],
+                    elevation=0,
+                    pos_hint={'center_x': 0.5},
+                )
+                lbl_time = MDLabel(
+                    text='',
+                    font_style='Caption',
+                    bold=True,
+                    halign='center',
+                    theme_text_color='Custom',
+                    text_color=(0.28, 0.30, 0.34, 1),
+                )
+                d_box.add_widget(lbl_time)
+
+                doc_box.add_widget(lbl_doc)
+                doc_box.add_widget(lbl_ref)
+                doc_box.add_widget(lbl_amt)
+                doc_box.add_widget(MDBoxLayout(size_hint_y=1))
+                doc_box.add_widget(d_box)
+
+                missing_box = MDFloatLayout(size_hint=(1, 1), pos_hint={'x': 0, 'y': 0})
+                missing_box.add_widget(
+                    MDLabel(
+                        text='Document manquant',
+                        theme_text_color='Primary',
+                        font_style='Caption',
+                        bold=True,
+                        halign='center',
+                        pos_hint={'center_x': 0.5, 'center_y': 0.75},
+                    )
+                )
+                missing_box.add_widget(
+                    MDIcon(
+                        icon='sync',
+                        theme_text_color='Custom',
+                        text_color=(0.09, 0.44, 0.84, 1),
+                        font_size='34sp',
+                        size_hint=(None, None),
+                        size=(dp(36), dp(36)),
+                        halign='center',
+                        valign='middle',
+                        pos_hint={'center_x': 0.5, 'center_y': 0.35},
+                    )
+                )
+
+                verify_badge = MDCard(
+                    size_hint=(None, None),
+                    size=(dp(24), dp(24)),
+                    radius=[12],
+                    elevation=1,
+                    md_bg_color=(1, 1, 1, 0.96),
+                    line_color=(0.8, 0.8, 0.8, 0.5),
+                    line_width=1,
+                    pos_hint={'top': 0.95, 'right': 0.96},
+                    opacity=0,
+                )
+                v_fl = MDFloatLayout()
+                verify_ico = MDIcon(
+                    icon='timer-sand',
+                    theme_text_color='Custom',
+                    text_color=(0.45, 0.50, 0.60, 1),
+                    font_size='18sp',
+                    size_hint=(None, None),
+                    size=(dp(20), dp(20)),
+                    halign='center',
+                    valign='middle',
+                    pos_hint={'center_x': 0.5, 'center_y': 0.5},
+                )
+                v_fl.add_widget(verify_ico)
+                verify_badge.add_widget(v_fl)
+
+                root_fl.add_widget(doc_box)
+                root_fl.add_widget(missing_box)
+                root_fl.add_widget(verify_badge)
+                card.add_widget(root_fl)
+                return {
+                    'card': card,
+                    'doc_box': doc_box,
+                    'missing_box': missing_box,
+                    'verify_badge': verify_badge,
+                    'verify_ico': verify_ico,
+                    'lbl_doc': lbl_doc,
+                    'lbl_ref': lbl_ref,
+                    'lbl_amt': lbl_amt,
+                    'lbl_time': lbl_time,
+                }
+
+            def _apply_side(self, widgets: dict, info: dict | None):
+                if not info:
+                    widgets['card'].opacity = 0
+                    widgets['card'].disabled = True
+                    widgets['verify_badge'].opacity = 0
+                    return
+                widgets['card'].opacity = 1
+                widgets['card'].disabled = False
+                if info.get('is_missing'):
+                    widgets['card'].md_bg_color = (1, 1, 1, 1)
+                    widgets['card'].line_color = (0.88, 0.90, 0.94, 1)
+                    widgets['doc_box'].opacity = 0
+                    widgets['missing_box'].opacity = 1
+                    widgets['verify_badge'].opacity = 0
+                else:
+                    txt_c = info['txt_color']
+                    widgets['card'].md_bg_color = info['bg_color']
+                    widgets['card'].line_color = (txt_c[0], txt_c[1], txt_c[2], 0.28)
+                    widgets['lbl_doc'].text = info['lbl_doc']
+                    widgets['lbl_doc'].text_color = txt_c
+                    widgets['lbl_ref'].text = info['ref']
+                    widgets['lbl_amt'].text = info['amt_text']
+                    widgets['lbl_time'].text = info['time_str']
+                    widgets['doc_box'].opacity = 1
+                    widgets['missing_box'].opacity = 0
+
+                    v_state = info.get('verify_state')
+                    vb = widgets['verify_badge']
+                    vi = widgets['verify_ico']
+                    if v_state == 'match':
+                        vb.opacity = 1
+                        vb.md_bg_color = (1, 1, 1, 0.98)
+                        vb.line_color = (0.04, 0.65, 0.26, 0.65)
+                        vi.icon = 'check-circle'
+                        vi.text_color = (0.04, 0.65, 0.26, 1)
+                        vi.font_size = '20sp'
+                    elif v_state == 'mismatch':
+                        vb.opacity = 1
+                        vb.md_bg_color = (1, 1, 1, 0.98)
+                        vb.line_color = (0.86, 0.12, 0.14, 0.65)
+                        vi.icon = 'close-circle'
+                        vi.text_color = (0.86, 0.12, 0.14, 1)
+                        vi.font_size = '20sp'
+                    elif v_state == 'checking':
+                        vb.opacity = 1
+                        vb.md_bg_color = (1, 1, 1, 0.88)
+                        vb.line_color = (0.72, 0.76, 0.84, 0.60)
+                        vi.icon = 'timer-sand'
+                        vi.text_color = (0.45, 0.50, 0.60, 1)
+                        vi.font_size = '15sp'
+                    elif v_state == 'error':
+                        vb.opacity = 1
+                        vb.md_bg_color = (1, 0.96, 0.88, 0.96)
+                        vb.line_color = (0.88, 0.56, 0.08, 0.65)
+                        vi.icon = 'alert-circle'
+                        vi.text_color = (0.88, 0.48, 0.0, 1)
+                        vi.font_size = '19sp'
+                    else:
+                        vb.opacity = 0
+
+            def refresh_view_attrs(self, rv, index, data):
+                self.index = index
+                self._left_info = data.get('left_data')
+                self._right_info = data.get('right_data')
+                self._apply_side(self.left_widgets, self._left_info)
+                self._apply_side(self.right_widgets, self._right_info)
+                return super().refresh_view_attrs(rv, index, {})
+
+            def _on_side_tap(self, side_key: str):
+                info = self._left_info if side_key == 'left' else self._right_info
+                if not info:
+                    return
+                app = MDApp.get_running_app()
+                if not app:
+                    return
+                if info.get('is_missing'):
+                    app._force_sync_missing_transfer(info['source_item'], info['is_missing_local'])
+                else:
+                    app.fetch_split_item_details(
+                        info['item'],
+                        info['is_local'],
+                        info['remote_base'],
+                        info['remote_pin'],
+                        counterpart_item=info.get('counterpart_item'),
+                    )
+
+        def _force_refresh_split(*_):
+            if hasattr(self, '_split_verify_cache'):
+                self._split_verify_cache.clear()
+            if hasattr(self, '_split_items_cache'):
+                self._split_items_cache.clear()
+            self._trigger_split_fetch()
+
         content = MDBoxLayout(orientation='vertical', spacing=dp(10), size_hint_y=None, height=min(dp(610), Window.height * 0.84), padding=[0, dp(2), 0, 0])
         header = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(38), spacing=dp(8))
         header.add_widget(MDLabel(text='Miroir des Transferts', font_style='H6', bold=True, theme_text_color='Primary', valign='center'))
-        header.add_widget(self._ui_icon_pill('refresh', (0.90, 0.95, 1, 1), self.theme_cls.primary_color, on_release=lambda x: self._trigger_split_fetch(), size_dp=36, icon_size='19sp'))
+        header.add_widget(self._ui_icon_pill('refresh', (0.90, 0.95, 1, 1), self.theme_cls.primary_color, on_release=_force_refresh_split, size_dp=36, icon_size='19sp'))
         content.add_widget(header)
 
         tabs_container, self.split_period_btns = self._ui_period_tabs(self._set_split_date_filter, self._open_split_date_picker)
@@ -14162,10 +14863,33 @@ class StockApp(MDApp):
         split_header.add_widget(b_rem)
         content.add_widget(split_header)
 
-        scroll = MDScrollView(size_hint_y=1, bar_width=dp(3))
-        self.split_list_layout = MDBoxLayout(orientation='vertical', spacing=dp(10), adaptive_height=True, padding=[dp(2), dp(4)])
-        scroll.add_widget(self.split_list_layout)
-        content.add_widget(scroll)
+        self.lbl_split_status = MDLabel(
+            text='',
+            halign='center',
+            font_style='Caption',
+            bold=True,
+            theme_text_color='Hint',
+            size_hint_y=None,
+            height=0,
+            opacity=0,
+        )
+        content.add_widget(self.lbl_split_status)
+
+        self.rv_split_history = _SmoothRecycleView(size_hint=(1, 1))
+        lm = RecycleBoxLayout(
+            default_size=(None, dp(115)),
+            default_size_hint=(1, None),
+            size_hint_y=None,
+            orientation='vertical',
+            spacing=dp(8),
+            padding=[dp(2), dp(4)],
+        )
+        lm.bind(minimum_height=lm.setter('height'))
+        lm.viewclass = _SplitHistoryRow
+        self.rv_split_history.add_widget(lm)
+        self.rv_split_history.viewclass = _SplitHistoryRow
+        content.add_widget(self.rv_split_history)
+
         content.add_widget(self._ui_card_btn('FERMER', (0.92, 0.93, 0.95, 1), text_color=(0.35, 0.35, 0.4, 1), height=46, on_release=lambda x: self.split_hist_dialog.dismiss()))
 
         self.split_hist_dialog = MDDialog(
@@ -14212,128 +14936,914 @@ class StockApp(MDApp):
         self._fetch_split_history(str(self._split_start_date), str(self._split_end_date))
 
     def _fetch_split_history(self, start_date_str: str, end_date_str: str):
-        self.split_list_layout.clear_widgets()
-        self.split_list_layout.add_widget(MDLabel(text=f'Recherche du {start_date_str} au {end_date_str}...', halign='center', font_style='Caption', theme_text_color='Hint', size_hint_y=None, height=dp(30)))
+        import concurrent.futures
+        from requests.adapters import HTTPAdapter
+
+        self._split_fetch_gen = getattr(self, '_split_fetch_gen', 0) + 1
+        gen = self._split_fetch_gen
+        if not hasattr(self, '_split_verify_cache'):
+            self._split_verify_cache = {}
+        if not hasattr(self, '_split_items_cache'):
+            self._split_items_cache = {}
+        if len(self._split_verify_cache) > 400:
+            self._split_verify_cache.clear()
+        if len(self._split_items_cache) > 600:
+            self._split_items_cache.clear()
+
+        if getattr(self, 'lbl_split_status', None):
+            self.lbl_split_status.text = f'Recherche du {start_date_str} au {end_date_str}...'
+            self.lbl_split_status.height = dp(26)
+            self.lbl_split_status.opacity = 1
+        if getattr(self, 'rv_split_history', None):
+            self.rv_split_history.data = []
+            self.rv_split_history.refresh_from_data()
 
         clean_remote_base = self._split_working_url.replace('/api/submit_order', '').replace('/api/ping', '')
         local_url = f'{self.api_base}/api/history?start_date={start_date_str}&end_date={end_date_str}'
         remote_url = f'{clean_remote_base}/api/history?start_date={start_date_str}&end_date={end_date_str}'
 
-        def _render(pairs: list):
-            self.split_list_layout.clear_widgets()
-            if not pairs:
-                self.split_list_layout.add_widget(MDLabel(text='Aucun transfert trouvé.', halign='center', font_style='Caption', theme_text_color='Hint', size_hint_y=None, height=dp(40)))
+        styles = {
+            DOC_BS: ((1, 0.92, 0.92, 1), (0.8, 0.1, 0.1, 1), 'SORTIE'),
+            DOC_BA: ((0.92, 1, 0.92, 1), (0.1, 0.6, 0.1, 1), 'ENTRÉE'),
+            DOC_RC: ((1, 0.95, 0.85, 1), (0.8, 0.5, 0, 1), 'RET. CLIENT'),
+            DOC_RF: ((0.92, 0.85, 1, 1), (0.5, 0, 0.8, 1), 'RET. FOURN'),
+        }
+
+        def _pair_cache_key(loc_it: dict, rem_it: dict) -> tuple:
+            return (
+                self.api_base,
+                clean_remote_base,
+                str(loc_it.get('id', '')),
+                str(rem_it.get('id', '')),
+                str(loc_it.get('time', '')),
+                str(rem_it.get('time', '')),
+                str(loc_it.get('amount', '')),
+                str(rem_it.get('amount', '')),
+            )
+
+        def _item_cache_key(base: str, it: dict) -> tuple:
+            is_tr = 'true' if it.get('is_transfer') else 'false'
+            return (base, str(it.get('id', '')), is_tr)
+
+        def _compare_items_exact(items_a: list, items_b: list) -> str:
+            if not isinstance(items_a, list) or not isinstance(items_b, list):
+                return 'error'
+            if not items_a or not items_b:
+                return 'mismatch'
+
+            both_all_bc = (
+                all(str(x.get('barcode', '') or '').strip() for x in items_a)
+                and all(str(x.get('barcode', '') or '').strip() for x in items_b)
+            )
+
+            def _build_map(items_list: list) -> dict:
+                acc = {}
+                for it in items_list:
+                    bc = str(it.get('barcode', '') or '').strip()
+                    nm = ' '.join(str(it.get('name', '') or '').strip().lower().split())
+                    key = ('bc', bc) if (both_all_bc and bc) else ('nm', nm)
+                    q = FinancialEngine.to_decimal(it.get('qty', 0))
+                    acc[key] = acc.get(key, Decimal('0')) + q
+                return acc
+
+            map_a = _build_map(items_a)
+            map_b = _build_map(items_b)
+            if set(map_a.keys()) != set(map_b.keys()):
+                return 'mismatch'
+            for k, q_a in map_a.items():
+                if abs(q_a - map_b[k]) > Decimal('0.0001'):
+                    return 'mismatch'
+            return 'match'
+
+        def _start_background_verify(rv_rows: list, pairs_to_verify: list):
+            if not pairs_to_verify:
                 return
 
-            styles = {
-                DOC_BS: ((1, 0.92, 0.92, 1), (0.8, 0.1, 0.1, 1), 'SORTIE'),
-                DOC_BA: ((0.92, 1, 0.92, 1), (0.1, 0.6, 0.1, 1), 'ENTRÉE'),
-                DOC_RC: ((1, 0.95, 0.85, 1), (0.8, 0.5, 0, 1), 'RET. CLIENT'),
-                DOC_RF: ((0.92, 0.85, 1, 1), (0.5, 0, 0.8, 1), 'RET. FOURN'),
-            }
+            pending_updates = {}
+            updates_lock = threading.Lock()
+            flush_scheduled = {'flag': False}
 
-            def _make_card(item, is_local):
-                dt_code = str(item.get('desc', ''))[:2].upper()
-                bg_c, txt_c, lbl_doc = styles.get(dt_code, ((1, 1, 1, 1), (0.2, 0.2, 0.2, 1), dt_code))
-                amt = abs(FinancialEngine.to_decimal(item.get('amount', 0)))
-                time_str = str(item.get('time', ''))[:16]
-                ref = str(item.get('desc', '')).split(' ')[0]
-                card = MDCard(orientation='vertical', size_hint_y=None, height=dp(115), padding=[dp(5), dp(10), dp(5), dp(8)], radius=[12], md_bg_color=bg_c, line_color=(txt_c[0], txt_c[1], txt_c[2], 0.25), line_width=1, elevation=0, ripple_behavior=True, on_release=lambda x: self.fetch_split_item_details(item, is_local, clean_remote_base, self.remote_pin))
-                card.add_widget(MDLabel(text=lbl_doc, bold=True, font_style='Subtitle2', halign='center', theme_text_color='Custom', text_color=txt_c, size_hint_y=None, height=dp(20)))
-                card.add_widget(MDLabel(text=ref, font_style='Caption', halign='center', theme_text_color='Custom', text_color=(0.5, 0.5, 0.5, 1), size_hint_y=None, height=dp(15)))
-                card.add_widget(MDLabel(text=FinancialEngine.format_money(amt), bold=True, font_style='Subtitle1', halign='center', theme_text_color='Custom', text_color=(0.1, 0.1, 0.1, 1), size_hint_y=None, height=dp(25)))
-                card.add_widget(MDBoxLayout(size_hint_y=1))
-                d_box = MDCard(size_hint=(None, None), size=(dp(110), dp(20)), md_bg_color=(0, 0, 0, 0.06), radius=[4], elevation=0, pos_hint={'center_x': 0.5})
-                d_box.add_widget(MDLabel(text=time_str, font_style='Caption', bold=True, halign='center', theme_text_color='Custom', text_color=(0.3, 0.3, 0.3, 1)))
-                card.add_widget(d_box)
-                return card
+            def _flush_ui(dt=0):
+                with updates_lock:
+                    flush_scheduled['flag'] = False
+                    batch = dict(pending_updates)
+                    pending_updates.clear()
+                if gen != getattr(self, '_split_fetch_gen', 0):
+                    return
+                if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
+                    return
+                if not getattr(self, 'rv_split_history', None) or not self.rv_split_history.data:
+                    return
+                changed = False
+                for r_idx, state in batch.items():
+                    if 0 <= r_idx < len(self.rv_split_history.data):
+                        row = self.rv_split_history.data[r_idx]
+                        if row.get('left_data') and not row['left_data'].get('is_missing'):
+                            row['left_data']['verify_state'] = state
+                            changed = True
+                        if row.get('right_data') and not row['right_data'].get('is_missing'):
+                            row['right_data']['verify_state'] = state
+                            changed = True
+                if changed:
+                    self.rv_split_history.refresh_from_data()
 
-            def _make_missing_card(source_item, is_missing_local):
-                card = MDCard(orientation='vertical', size_hint_y=None, height=dp(115), radius=[12], md_bg_color=(1, 1, 1, 1), line_color=(0.88, 0.90, 0.94, 1), line_width=1, elevation=0, ripple_behavior=True, on_release=lambda x: self._force_sync_missing_transfer(source_item, is_missing_local))
-                box = MDFloatLayout()
-                box.add_widget(MDLabel(text='Document manquant', theme_text_color='Primary', font_style='Caption', bold=True, halign='center', pos_hint={'center_x': 0.5, 'center_y': 0.75}))
-                box.add_widget(MDIcon(icon='sync', theme_text_color='Custom', text_color=(0.09, 0.44, 0.84, 1), font_size='34sp', pos_hint={'center_x': 0.5, 'center_y': 0.35}))
-                card.add_widget(box)
-                return card
+            def _queue_update(r_idx: int, state: str):
+                with updates_lock:
+                    pending_updates[r_idx] = state
+                    should_sched = not flush_scheduled['flag']
+                    if should_sched:
+                        flush_scheduled['flag'] = True
+                if should_sched:
+                    Clock.schedule_once(_flush_ui, 0.14)
 
-            for loc_it, rem_it in pairs:
-                row = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(115), spacing=dp(6))
-                row.add_widget(_make_card(loc_it, True) if loc_it else _make_missing_card(rem_it, True))
-                row.add_widget(_make_card(rem_it, False) if rem_it else _make_missing_card(loc_it, False))
-                self.split_list_layout.add_widget(row)
+            def _verify_worker():
+                sess = requests.Session()
+                adapter = HTTPAdapter(pool_connections=6, pool_maxsize=6)
+                sess.mount('http://', adapter)
+                sess.mount('https://', adapter)
+                loc_hdrs = ApiClient.build_headers(self.local_pin)
+                rem_hdrs = ApiClient.build_headers(self.remote_pin)
+
+                def _fetch_det(base: str, hdrs: dict, it: dict):
+                    is_tr = 'true' if it.get('is_transfer') else 'false'
+                    u = f"{base}/api/get_transaction_details?id={it['id']}&is_transfer={is_tr}"
+                    for attempt in range(2):
+                        try:
+                            r = sess.get(u, headers=hdrs, timeout=12, verify=False)
+                            if r.status_code == 200:
+                                j = r.json()
+                                if isinstance(j, dict) and j.get('status') != 'error':
+                                    return j.get('items', [])
+                        except Exception:
+                            if attempt == 0:
+                                time.sleep(0.15)
+                    return None
+
+                def _verify_one(task: tuple):
+                    r_idx, loc_it, rem_it, c_key = task
+                    if gen != getattr(self, '_split_fetch_gen', 0):
+                        return
+                    if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
+                        return
+                    items_loc = _fetch_det(self.api_base, loc_hdrs, loc_it)
+                    if gen != getattr(self, '_split_fetch_gen', 0):
+                        return
+                    items_rem = _fetch_det(clean_remote_base, rem_hdrs, rem_it)
+                    if items_loc is None or items_rem is None:
+                        state = 'error'
+                    else:
+                        now_t = time.time()
+                        self._split_items_cache[_item_cache_key(self.api_base, loc_it)] = (items_loc, now_t)
+                        self._split_items_cache[_item_cache_key(clean_remote_base, rem_it)] = (items_rem, now_t)
+                        state = _compare_items_exact(items_loc, items_rem)
+                        self._split_verify_cache[c_key] = (state, now_t)
+                    _queue_update(r_idx, state)
+
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                        futs = [pool.submit(_verify_one, t) for t in pairs_to_verify]
+                        for f in futs:
+                            if gen != getattr(self, '_split_fetch_gen', 0):
+                                break
+                            try:
+                                f.result()
+                            except Exception:
+                                pass
+                    Clock.schedule_once(_flush_ui, 0)
+                finally:
+                    try:
+                        sess.close()
+                    except Exception:
+                        pass
+
+            threading.Thread(target=_verify_worker, daemon=True).start()
+
+        def _render(rv_rows: list, pairs_to_verify: list):
+            if gen != getattr(self, '_split_fetch_gen', 0):
+                return
+            if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
+                return
+            if not rv_rows:
+                if getattr(self, 'lbl_split_status', None):
+                    self.lbl_split_status.text = 'Aucun transfert trouvé.'
+                    self.lbl_split_status.height = dp(34)
+                    self.lbl_split_status.opacity = 1
+                if getattr(self, 'rv_split_history', None):
+                    self._preserve_rv_scroll_on_append(self.rv_split_history, [], reset=True)
+                return
+
+            if getattr(self, 'lbl_split_status', None):
+                self.lbl_split_status.text = ''
+                self.lbl_split_status.height = 0
+                self.lbl_split_status.opacity = 0
+            if getattr(self, 'rv_split_history', None):
+                self._preserve_rv_scroll_on_append(self.rv_split_history, rv_rows, reset=True)
+            _start_background_verify(rv_rows, pairs_to_verify)
 
         def _worker():
-            loc_data, rem_data = [], []
-            try:
-                r1 = requests.get(local_url, headers=ApiClient.build_headers(self.local_pin), timeout=10, verify=False)
-                if r1.status_code == 200:
-                    loc_data = r1.json()
-            except Exception:
-                pass
-            try:
-                r2 = requests.get(remote_url, headers=ApiClient.build_headers(self.remote_pin), timeout=10, verify=False)
-                if r2.status_code == 200:
-                    rem_data = r2.json()
-            except Exception:
-                pass
+            def _get_hist(url: str, pin: str):
+                try:
+                    r = requests.get(url, headers=ApiClient.build_headers(pin), timeout=15, verify=False)
+                    if r.status_code == 200:
+                        data = r.json()
+                        return data if isinstance(data, list) else []
+                except Exception:
+                    pass
+                return []
 
-            def _belongs(it, target):
-                if str(it.get('desc', ''))[:2].upper() not in (DOC_BS, DOC_BA, DOC_RC, DOC_RF):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                fut_loc = ex.submit(_get_hist, local_url, self.local_pin)
+                fut_rem = ex.submit(_get_hist, remote_url, self.remote_pin)
+                loc_data = fut_loc.result()
+                rem_data = fut_rem.result()
+
+            if gen != getattr(self, '_split_fetch_gen', 0):
+                return
+
+            def _doc_code(it: dict) -> str:
+                return str(it.get('desc', '')).strip()[:2].upper()
+
+            def _belongs(it: dict, target: str) -> bool:
+                if _doc_code(it) not in (DOC_BS, DOC_BA, DOC_RC, DOC_RF):
                     return False
                 ent = str(it.get('entity', '')).lower().strip()
                 tgt = target.lower().strip()
-                return ent == tgt or bool(re.search(rf'(?:vers|depuis|de):\s*{re.escape(tgt)}(?:\s|$| \[id:tr-)', str(it.get('desc', '')).lower()))
+                if ent == tgt:
+                    return True
+                txt = f"{it.get('desc', '')} {it.get('notes', '')}".lower()
+                return bool(re.search(rf'(?:vers|depuis|de):\s*{re.escape(tgt)}(?:\s|$| \[id:tr-)', txt))
+
+            def _sync_id(it: dict):
+                for fld in ('sync_id', 'notes', 'desc'):
+                    m = re.search(r'\[ID:(.*?)\]', str(it.get(fld, '') or ''))
+                    if m:
+                        return m.group(1).strip()
+                return None
+
+            def _parse_ts(it: dict):
+                raw = str(it.get('time', '') or '').strip()[:19]
+                for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
+                    try:
+                        return datetime.strptime(raw, fmt)
+                    except Exception:
+                        continue
+                return None
+
+            def _abs_amt(it: dict) -> float:
+                try:
+                    return abs(float(it.get('amount', 0) or 0))
+                except Exception:
+                    return 0.0
 
             loc_f = [i for i in loc_data if _belongs(i, self.remote_name)]
             rem_f = [i for i in rem_data if _belongs(i, self.local_name)]
-            matched_ids = set()
-            pairs = []
             mirror_type = {DOC_BS: DOC_BA, DOC_BA: DOC_BS, DOC_RC: DOC_RF, DOC_RF: DOC_RC}
 
-            def _sync_id(it):
-                m = re.search(r'\[ID:(.*?)\]', str(it.get('desc', '')))
-                return m.group(1) if m else None
+            rem_meta = [
+                {
+                    'item': r,
+                    'uid': idx,
+                    'type': _doc_code(r),
+                    'sid': _sync_id(r),
+                    'ts': _parse_ts(r),
+                    'amt': _abs_amt(r),
+                }
+                for idx, r in enumerate(rem_f)
+            ]
+            rem_by_sid = {}
+            rem_by_type = {}
+            for rm in rem_meta:
+                if rm['sid']:
+                    rem_by_sid.setdefault(rm['sid'], []).append(rm)
+                rem_by_type.setdefault(rm['type'], []).append(rm)
 
-            for loc_it in loc_f:
-                l_type = str(loc_it.get('desc', ''))[:2].upper()
+            matched_rem_uids = set()
+            matched_loc_indices = set()
+            pair_map = {}
+
+            for l_idx, loc_it in enumerate(loc_f):
                 l_sid = _sync_id(loc_it)
-                l_amt = abs(float(loc_it.get('amount', 0)))
-                found = None
-                if l_sid:
-                    found = next((r for r in rem_f if r.get('id') not in matched_ids and _sync_id(r) == l_sid), None)
-                if not found:
-                    tgt_t = mirror_type.get(l_type, '')
-                    found = next((r for r in rem_f if r.get('id') not in matched_ids and str(r.get('desc', ''))[:2].upper() == tgt_t and abs(abs(float(r.get('amount', 0))) - l_amt) < 0.5), None)
-                if found:
-                    matched_ids.add(found.get('id'))
-                pairs.append((loc_it, found))
+                l_type = _doc_code(loc_it)
+                tgt_t = mirror_type.get(l_type, '')
+                if not l_sid:
+                    continue
+                for rm in rem_by_sid.get(l_sid, []):
+                    if rm['uid'] not in matched_rem_uids and rm['type'] == tgt_t:
+                        matched_rem_uids.add(rm['uid'])
+                        matched_loc_indices.add(l_idx)
+                        pair_map[l_idx] = rm['item']
+                        break
 
-            for r in rem_f:
-                if r.get('id') not in matched_ids:
-                    pairs.append((None, r))
+            for l_idx, loc_it in enumerate(loc_f):
+                if l_idx in matched_loc_indices:
+                    continue
+                l_type = _doc_code(loc_it)
+                tgt_t = mirror_type.get(l_type, '')
+                l_ts = _parse_ts(loc_it)
+                l_amt = _abs_amt(loc_it)
+
+                best_rm = None
+                best_score = None
+                for rm in rem_by_type.get(tgt_t, []):
+                    if rm['uid'] in matched_rem_uids:
+                        continue
+                    r_ts = rm['ts']
+                    r_amt = rm['amt']
+                    dt_sec = abs((r_ts - l_ts).total_seconds()) if (l_ts and r_ts) else 999999.0
+
+                    both_positive = l_amt > 0.01 and r_amt > 0.01
+                    same_amt = abs(r_amt - l_amt) < 0.5
+                    is_bs_zero_pair = l_type in (DOC_BS, DOC_BA) and (l_amt <= 0.01 or r_amt <= 0.01)
+
+                    if both_positive:
+                        if not same_amt:
+                            continue
+                        score = (0, dt_sec)
+                    elif is_bs_zero_pair:
+                        if dt_sec > 300.0:
+                            continue
+                        score = (1, dt_sec)
+                    else:
+                        if dt_sec > 300.0:
+                            continue
+                        score = (2, dt_sec)
+
+                    if best_score is None or score < best_score:
+                        best_score = score
+                        best_rm = rm
+
+                if best_rm is not None:
+                    matched_rem_uids.add(best_rm['uid'])
+                    matched_loc_indices.add(l_idx)
+                    pair_map[l_idx] = best_rm['item']
+
+            pairs = [(loc_it, pair_map.get(l_idx)) for l_idx, loc_it in enumerate(loc_f)]
+            for rm in rem_meta:
+                if rm['uid'] not in matched_rem_uids:
+                    pairs.append((None, rm['item']))
 
             pairs.sort(key=lambda p: str((p[0] or p[1]).get('time', '')), reverse=True)
-            Clock.schedule_once(lambda dt: _render(pairs), 0)
+
+            def _side_dict(item, is_local: bool, fallback_item=None, is_missing_local: bool = False, verify_state=None, counterpart_item=None) -> dict:
+                if not item:
+                    return {
+                        'is_missing': True,
+                        'source_item': fallback_item,
+                        'is_missing_local': is_missing_local,
+                    }
+                dt_code = _doc_code(item)
+                bg_c, txt_c, lbl_doc = styles.get(dt_code, ((1, 1, 1, 1), (0.2, 0.2, 0.2, 1), dt_code))
+                amt = abs(FinancialEngine.to_decimal(item.get('amount', 0)))
+                return {
+                    'is_missing': False,
+                    'item': item,
+                    'counterpart_item': counterpart_item,
+                    'is_local': is_local,
+                    'remote_base': clean_remote_base,
+                    'remote_pin': self.remote_pin,
+                    'bg_color': bg_c,
+                    'txt_color': txt_c,
+                    'lbl_doc': lbl_doc,
+                    'ref': str(item.get('desc', '')).split(' ')[0],
+                    'amt_text': FinancialEngine.format_money(amt),
+                    'time_str': str(item.get('time', ''))[:16],
+                    'verify_state': verify_state,
+                }
+
+            now_ts = time.time()
+            rv_rows = []
+            pairs_to_verify = []
+            for r_idx, (loc_it, rem_it) in enumerate(pairs):
+                v_state = None
+                if loc_it and rem_it:
+                    c_key = _pair_cache_key(loc_it, rem_it)
+                    cached = self._split_verify_cache.get(c_key)
+                    loc_has_items = _item_cache_key(self.api_base, loc_it) in self._split_items_cache
+                    rem_has_items = _item_cache_key(clean_remote_base, rem_it) in self._split_items_cache
+                    if cached and loc_has_items and rem_has_items and (now_ts - cached[1]) < 300.0:
+                        v_state = cached[0]
+                    else:
+                        v_state = 'checking'
+                        pairs_to_verify.append((r_idx, loc_it, rem_it, c_key))
+                rv_rows.append({
+                    'left_data': _side_dict(loc_it, True, fallback_item=rem_it, is_missing_local=True, verify_state=v_state, counterpart_item=rem_it),
+                    'right_data': _side_dict(rem_it, False, fallback_item=loc_it, is_missing_local=False, verify_state=v_state, counterpart_item=loc_it),
+                })
+
+            Clock.schedule_once(lambda dt: _render(rv_rows, pairs_to_verify), 0)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def fetch_split_item_details(self, item_data: dict, is_local: bool, remote_base_url: str, remote_pin: str):
+        def _render(rv_rows: list, pairs_to_verify: list):
+            if gen != getattr(self, '_split_fetch_gen', 0):
+                return
+            if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
+                return
+            if not rv_rows:
+                if getattr(self, 'lbl_split_status', None):
+                    self.lbl_split_status.text = 'Aucun transfert trouvé.'
+                    self.lbl_split_status.height = dp(34)
+                    self.lbl_split_status.opacity = 1
+                if getattr(self, 'rv_split_history', None):
+                    self._preserve_rv_scroll_on_append(self.rv_split_history, [], reset=True)
+                return
+
+            if getattr(self, 'lbl_split_status', None):
+                self.lbl_split_status.text = ''
+                self.lbl_split_status.height = 0
+                self.lbl_split_status.opacity = 0
+            if getattr(self, 'rv_split_history', None):
+                self._preserve_rv_scroll_on_append(self.rv_split_history, rv_rows, reset=True)
+            _start_background_verify(rv_rows, pairs_to_verify)
+
+        def _worker():
+            def _get_hist(url: str, pin: str):
+                try:
+                    r = requests.get(url, headers=ApiClient.build_headers(pin), timeout=15, verify=False)
+                    if r.status_code == 200:
+                        data = r.json()
+                        return data if isinstance(data, list) else []
+                except Exception:
+                    pass
+                return []
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                fut_loc = ex.submit(_get_hist, local_url, self.local_pin)
+                fut_rem = ex.submit(_get_hist, remote_url, self.remote_pin)
+                loc_data = fut_loc.result()
+                rem_data = fut_rem.result()
+
+            if gen != getattr(self, '_split_fetch_gen', 0):
+                return
+
+            def _doc_code(it: dict) -> str:
+                return str(it.get('desc', '')).strip()[:2].upper()
+
+            def _belongs(it: dict, target: str) -> bool:
+                if _doc_code(it) not in (DOC_BS, DOC_BA, DOC_RC, DOC_RF):
+                    return False
+                ent = str(it.get('entity', '')).lower().strip()
+                tgt = target.lower().strip()
+                if ent == tgt:
+                    return True
+                txt = f"{it.get('desc', '')} {it.get('notes', '')}".lower()
+                return bool(re.search(rf'(?:vers|depuis|de):\s*{re.escape(tgt)}(?:\s|$| \[id:tr-)', txt))
+
+            def _sync_id(it: dict):
+                for fld in ('sync_id', 'notes', 'desc'):
+                    m = re.search(r'\[ID:(.*?)\]', str(it.get(fld, '') or ''))
+                    if m:
+                        return m.group(1).strip()
+                return None
+
+            def _parse_ts(it: dict):
+                raw = str(it.get('time', '') or '').strip()[:19]
+                for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
+                    try:
+                        return datetime.strptime(raw, fmt)
+                    except Exception:
+                        continue
+                return None
+
+            def _abs_amt(it: dict) -> float:
+                try:
+                    return abs(float(it.get('amount', 0) or 0))
+                except Exception:
+                    return 0.0
+
+            loc_f = [i for i in loc_data if _belongs(i, self.remote_name)]
+            rem_f = [i for i in rem_data if _belongs(i, self.local_name)]
+            mirror_type = {DOC_BS: DOC_BA, DOC_BA: DOC_BS, DOC_RC: DOC_RF, DOC_RF: DOC_RC}
+
+            rem_meta = [
+                {
+                    'item': r,
+                    'uid': idx,
+                    'type': _doc_code(r),
+                    'sid': _sync_id(r),
+                    'ts': _parse_ts(r),
+                    'amt': _abs_amt(r),
+                }
+                for idx, r in enumerate(rem_f)
+            ]
+            rem_by_sid = {}
+            rem_by_type = {}
+            for rm in rem_meta:
+                if rm['sid']:
+                    rem_by_sid.setdefault(rm['sid'], []).append(rm)
+                rem_by_type.setdefault(rm['type'], []).append(rm)
+
+            matched_rem_uids = set()
+            matched_loc_indices = set()
+            pair_map = {}
+
+            for l_idx, loc_it in enumerate(loc_f):
+                l_sid = _sync_id(loc_it)
+                l_type = _doc_code(loc_it)
+                tgt_t = mirror_type.get(l_type, '')
+                if not l_sid:
+                    continue
+                for rm in rem_by_sid.get(l_sid, []):
+                    if rm['uid'] not in matched_rem_uids and rm['type'] == tgt_t:
+                        matched_rem_uids.add(rm['uid'])
+                        matched_loc_indices.add(l_idx)
+                        pair_map[l_idx] = rm['item']
+                        break
+
+            for l_idx, loc_it in enumerate(loc_f):
+                if l_idx in matched_loc_indices:
+                    continue
+                l_type = _doc_code(loc_it)
+                tgt_t = mirror_type.get(l_type, '')
+                l_ts = _parse_ts(loc_it)
+                l_amt = _abs_amt(loc_it)
+
+                best_rm = None
+                best_score = None
+                for rm in rem_by_type.get(tgt_t, []):
+                    if rm['uid'] in matched_rem_uids:
+                        continue
+                    r_ts = rm['ts']
+                    r_amt = rm['amt']
+                    dt_sec = abs((r_ts - l_ts).total_seconds()) if (l_ts and r_ts) else 999999.0
+
+                    both_positive = l_amt > 0.01 and r_amt > 0.01
+                    same_amt = abs(r_amt - l_amt) < 0.5
+                    is_bs_zero_pair = l_type in (DOC_BS, DOC_BA) and (l_amt <= 0.01 or r_amt <= 0.01)
+
+                    if both_positive:
+                        if not same_amt:
+                            continue
+                        score = (0, dt_sec)
+                    elif is_bs_zero_pair:
+                        if dt_sec > 300.0:
+                            continue
+                        score = (1, dt_sec)
+                    else:
+                        if dt_sec > 300.0:
+                            continue
+                        score = (2, dt_sec)
+
+                    if best_score is None or score < best_score:
+                        best_score = score
+                        best_rm = rm
+
+                if best_rm is not None:
+                    matched_rem_uids.add(best_rm['uid'])
+                    matched_loc_indices.add(l_idx)
+                    pair_map[l_idx] = best_rm['item']
+
+            pairs = [(loc_it, pair_map.get(l_idx)) for l_idx, loc_it in enumerate(loc_f)]
+            for rm in rem_meta:
+                if rm['uid'] not in matched_rem_uids:
+                    pairs.append((None, rm['item']))
+
+            pairs.sort(key=lambda p: str((p[0] or p[1]).get('time', '')), reverse=True)
+
+            def _side_dict(item, is_local: bool, fallback_item=None, is_missing_local: bool = False, verify_state=None, counterpart_item=None) -> dict:
+                if not item:
+                    return {
+                        'is_missing': True,
+                        'source_item': fallback_item,
+                        'is_missing_local': is_missing_local,
+                    }
+                dt_code = _doc_code(item)
+                bg_c, txt_c, lbl_doc = styles.get(dt_code, ((1, 1, 1, 1), (0.2, 0.2, 0.2, 1), dt_code))
+                amt = abs(FinancialEngine.to_decimal(item.get('amount', 0)))
+                return {
+                    'is_missing': False,
+                    'item': item,
+                    'counterpart_item': counterpart_item,
+                    'is_local': is_local,
+                    'remote_base': clean_remote_base,
+                    'remote_pin': self.remote_pin,
+                    'bg_color': bg_c,
+                    'txt_color': txt_c,
+                    'lbl_doc': lbl_doc,
+                    'ref': str(item.get('desc', '')).split(' ')[0],
+                    'amt_text': FinancialEngine.format_money(amt),
+                    'time_str': str(item.get('time', ''))[:16],
+                    'verify_state': verify_state,
+                }
+
+            now_ts = time.time()
+            rv_rows = []
+            pairs_to_verify = []
+            for r_idx, (loc_it, rem_it) in enumerate(pairs):
+                v_state = None
+                if loc_it and rem_it:
+                    c_key = _pair_cache_key(loc_it, rem_it)
+                    cached = self._split_verify_cache.get(c_key)
+                    if cached and (now_ts - cached[1]) < 20.0:
+                        v_state = cached[0]
+                    else:
+                        v_state = 'checking'
+                        pairs_to_verify.append((r_idx, loc_it, rem_it, c_key))
+                rv_rows.append({
+                    'left_data': _side_dict(loc_it, True, fallback_item=rem_it, is_missing_local=True, verify_state=v_state, counterpart_item=rem_it),
+                    'right_data': _side_dict(rem_it, False, fallback_item=loc_it, is_missing_local=False, verify_state=v_state, counterpart_item=loc_it),
+                })
+
+            Clock.schedule_once(lambda dt: _render(rv_rows, pairs_to_verify), 0)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+        def _render(rv_rows: list, pairs_to_verify: list):
+            if gen != getattr(self, '_split_fetch_gen', 0):
+                return
+            if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
+                return
+            if not rv_rows:
+                if getattr(self, 'lbl_split_status', None):
+                    self.lbl_split_status.text = 'Aucun transfert trouvé.'
+                    self.lbl_split_status.height = dp(34)
+                    self.lbl_split_status.opacity = 1
+                if getattr(self, 'rv_split_history', None):
+                    self._preserve_rv_scroll_on_append(self.rv_split_history, [], reset=True)
+                return
+
+            if getattr(self, 'lbl_split_status', None):
+                self.lbl_split_status.text = ''
+                self.lbl_split_status.height = 0
+                self.lbl_split_status.opacity = 0
+            if getattr(self, 'rv_split_history', None):
+                self._preserve_rv_scroll_on_append(self.rv_split_history, rv_rows, reset=True)
+            _start_background_verify(rv_rows, pairs_to_verify)
+
+        def _worker():
+            def _get_hist(url: str, pin: str):
+                try:
+                    r = requests.get(url, headers=ApiClient.build_headers(pin), timeout=15, verify=False)
+                    if r.status_code == 200:
+                        data = r.json()
+                        return data if isinstance(data, list) else []
+                except Exception:
+                    pass
+                return []
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                fut_loc = ex.submit(_get_hist, local_url, self.local_pin)
+                fut_rem = ex.submit(_get_hist, remote_url, self.remote_pin)
+                loc_data = fut_loc.result()
+                rem_data = fut_rem.result()
+
+            if gen != getattr(self, '_split_fetch_gen', 0):
+                return
+
+            def _doc_code(it: dict) -> str:
+                return str(it.get('desc', '')).strip()[:2].upper()
+
+            def _belongs(it: dict, target: str) -> bool:
+                if _doc_code(it) not in (DOC_BS, DOC_BA, DOC_RC, DOC_RF):
+                    return False
+                ent = str(it.get('entity', '')).lower().strip()
+                tgt = target.lower().strip()
+                if ent == tgt:
+                    return True
+                txt = f"{it.get('desc', '')} {it.get('notes', '')}".lower()
+                return bool(re.search(rf'(?:vers|depuis|de):\s*{re.escape(tgt)}(?:\s|$| \[id:tr-)', txt))
+
+            def _sync_id(it: dict):
+                for fld in ('sync_id', 'notes', 'desc'):
+                    m = re.search(r'\[ID:(.*?)\]', str(it.get(fld, '') or ''))
+                    if m:
+                        return m.group(1).strip()
+                return None
+
+            def _parse_ts(it: dict):
+                raw = str(it.get('time', '') or '').strip()[:19]
+                for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
+                    try:
+                        return datetime.strptime(raw, fmt)
+                    except Exception:
+                        continue
+                return None
+
+            def _abs_amt(it: dict) -> float:
+                try:
+                    return abs(float(it.get('amount', 0) or 0))
+                except Exception:
+                    return 0.0
+
+            loc_f = [i for i in loc_data if _belongs(i, self.remote_name)]
+            rem_f = [i for i in rem_data if _belongs(i, self.local_name)]
+            mirror_type = {DOC_BS: DOC_BA, DOC_BA: DOC_BS, DOC_RC: DOC_RF, DOC_RF: DOC_RC}
+
+            rem_meta = [
+                {
+                    'item': r,
+                    'uid': idx,
+                    'type': _doc_code(r),
+                    'sid': _sync_id(r),
+                    'ts': _parse_ts(r),
+                    'amt': _abs_amt(r),
+                }
+                for idx, r in enumerate(rem_f)
+            ]
+            rem_by_sid = {}
+            rem_by_type = {}
+            for rm in rem_meta:
+                if rm['sid']:
+                    rem_by_sid.setdefault(rm['sid'], []).append(rm)
+                rem_by_type.setdefault(rm['type'], []).append(rm)
+
+            matched_rem_uids = set()
+            matched_loc_indices = set()
+            pair_map = {}
+
+            for l_idx, loc_it in enumerate(loc_f):
+                l_sid = _sync_id(loc_it)
+                l_type = _doc_code(loc_it)
+                tgt_t = mirror_type.get(l_type, '')
+                if not l_sid:
+                    continue
+                for rm in rem_by_sid.get(l_sid, []):
+                    if rm['uid'] not in matched_rem_uids and rm['type'] == tgt_t:
+                        matched_rem_uids.add(rm['uid'])
+                        matched_loc_indices.add(l_idx)
+                        pair_map[l_idx] = rm['item']
+                        break
+
+            for l_idx, loc_it in enumerate(loc_f):
+                if l_idx in matched_loc_indices:
+                    continue
+                l_type = _doc_code(loc_it)
+                tgt_t = mirror_type.get(l_type, '')
+                l_ts = _parse_ts(loc_it)
+                l_amt = _abs_amt(loc_it)
+
+                best_rm = None
+                best_score = None
+                for rm in rem_by_type.get(tgt_t, []):
+                    if rm['uid'] in matched_rem_uids:
+                        continue
+                    r_ts = rm['ts']
+                    r_amt = rm['amt']
+                    dt_sec = abs((r_ts - l_ts).total_seconds()) if (l_ts and r_ts) else 999999.0
+
+                    both_positive = l_amt > 0.01 and r_amt > 0.01
+                    same_amt = abs(r_amt - l_amt) < 0.5
+                    is_bs_zero_pair = l_type in (DOC_BS, DOC_BA) and (l_amt <= 0.01 or r_amt <= 0.01)
+
+                    if both_positive:
+                        if not same_amt:
+                            continue
+                        score = (0, dt_sec)
+                    elif is_bs_zero_pair:
+                        if dt_sec > 300.0:
+                            continue
+                        score = (1, dt_sec)
+                    else:
+                        if dt_sec > 300.0:
+                            continue
+                        score = (2, dt_sec)
+
+                    if best_score is None or score < best_score:
+                        best_score = score
+                        best_rm = rm
+
+                if best_rm is not None:
+                    matched_rem_uids.add(best_rm['uid'])
+                    matched_loc_indices.add(l_idx)
+                    pair_map[l_idx] = best_rm['item']
+
+            pairs = [(loc_it, pair_map.get(l_idx)) for l_idx, loc_it in enumerate(loc_f)]
+            for rm in rem_meta:
+                if rm['uid'] not in matched_rem_uids:
+                    pairs.append((None, rm['item']))
+
+            pairs.sort(key=lambda p: str((p[0] or p[1]).get('time', '')), reverse=True)
+
+            def _side_dict(item, is_local: bool, fallback_item=None, is_missing_local: bool = False, verify_state=None) -> dict:
+                if not item:
+                    return {
+                        'is_missing': True,
+                        'source_item': fallback_item,
+                        'is_missing_local': is_missing_local,
+                    }
+                dt_code = _doc_code(item)
+                bg_c, txt_c, lbl_doc = styles.get(dt_code, ((1, 1, 1, 1), (0.2, 0.2, 0.2, 1), dt_code))
+                amt = abs(FinancialEngine.to_decimal(item.get('amount', 0)))
+                return {
+                    'is_missing': False,
+                    'item': item,
+                    'is_local': is_local,
+                    'remote_base': clean_remote_base,
+                    'remote_pin': self.remote_pin,
+                    'bg_color': bg_c,
+                    'txt_color': txt_c,
+                    'lbl_doc': lbl_doc,
+                    'ref': str(item.get('desc', '')).split(' ')[0],
+                    'amt_text': FinancialEngine.format_money(amt),
+                    'time_str': str(item.get('time', ''))[:16],
+                    'verify_state': verify_state,
+                }
+
+            now_ts = time.time()
+            rv_rows = []
+            pairs_to_verify = []
+            for r_idx, (loc_it, rem_it) in enumerate(pairs):
+                v_state = None
+                if loc_it and rem_it:
+                    c_key = _pair_cache_key(loc_it, rem_it)
+                    cached = self._split_verify_cache.get(c_key)
+                    if cached and (now_ts - cached[1]) < 20.0:
+                        v_state = cached[0]
+                    else:
+                        v_state = 'checking'
+                        pairs_to_verify.append((r_idx, loc_it, rem_it, c_key))
+                rv_rows.append({
+                    'left_data': _side_dict(loc_it, True, fallback_item=rem_it, is_missing_local=True, verify_state=v_state),
+                    'right_data': _side_dict(rem_it, False, fallback_item=loc_it, is_missing_local=False, verify_state=v_state),
+                })
+
+            Clock.schedule_once(lambda dt: _render(rv_rows, pairs_to_verify), 0)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def fetch_split_item_details(self, item_data: dict, is_local: bool, remote_base_url: str, remote_pin: str, counterpart_item=None):
+        import concurrent.futures
+
+        self._split_det_gen = getattr(self, '_split_det_gen', 0) + 1
+        det_gen = self._split_det_gen
         self.notify('Chargement des détails...', 'info')
+
         is_tr_str = 'true' if item_data.get('is_transfer') else 'false'
         base = self.api_base if is_local else remote_base_url
         pin = self.local_pin if is_local else remote_pin
         url = f"{base}/api/get_transaction_details?id={item_data['id']}&is_transfer={is_tr_str}"
 
-        def _on_ok(req, res):
-            if not isinstance(res, dict):
-                return
-            for k in ('purchase_location', 'location', 'source_location'):
-                if res.get(k):
-                    item_data[k] = res[k]
-            item_data['_from_split_history'] = True
-            self.show_server_transaction_details(item_data, res)
+        other_base = remote_base_url if is_local else self.api_base
+        other_pin = remote_pin if is_local else self.local_pin
+        other_url = None
+        other_cache_key = None
+        if counterpart_item:
+            other_tr_str = 'true' if counterpart_item.get('is_transfer') else 'false'
+            other_url = f"{other_base}/api/get_transaction_details?id={counterpart_item['id']}&is_transfer={other_tr_str}"
+            other_cache_key = (other_base, str(counterpart_item.get('id', '')), other_tr_str)
 
-        UrlRequest(url, req_headers=ApiClient.build_headers(pin=pin), on_success=_on_ok, on_failure=lambda r, e: self.notify('Erreur chargement détails', 'error'), on_error=lambda r, e: self.notify('Erreur réseau', 'error'))
+        def _worker():
+            def _get_det(u: str, p: str):
+                for attempt in range(2):
+                    try:
+                        r = requests.get(u, headers=ApiClient.build_headers(pin=p), timeout=12, verify=False)
+                        if r.status_code == 200:
+                            j = r.json()
+                            if isinstance(j, dict):
+                                return j
+                    except Exception:
+                        if attempt == 0:
+                            time.sleep(0.15)
+                return None
+
+            other_items = None
+            cached_other = None
+            if other_cache_key and hasattr(self, '_split_items_cache'):
+                c_entry = self._split_items_cache.get(other_cache_key)
+                if c_entry is not None:
+                    cached_other = c_entry[0]
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                fut_cur = ex.submit(_get_det, url, pin)
+                fut_oth = ex.submit(_get_det, other_url, other_pin) if (other_url and cached_other is None) else None
+                res = fut_cur.result()
+                if cached_other is not None:
+                    other_items = cached_other
+                elif fut_oth is not None:
+                    oth_res = fut_oth.result()
+                    if isinstance(oth_res, dict) and oth_res.get('status') != 'error':
+                        other_items = oth_res.get('items', [])
+                        if other_cache_key:
+                            if not hasattr(self, '_split_items_cache'):
+                                self._split_items_cache = {}
+                            self._split_items_cache[other_cache_key] = (other_items, time.time())
+
+            def _apply(dt):
+                if det_gen != getattr(self, '_split_det_gen', 0):
+                    return
+                if not isinstance(res, dict) or res.get('status') == 'error':
+                    self.notify('Erreur chargement détails', 'error')
+                    return
+                row_copy = dict(item_data)
+                for k in ('purchase_location', 'location', 'source_location'):
+                    if res.get(k):
+                        row_copy[k] = res[k]
+                row_copy['_from_split_history'] = True
+                if counterpart_item:
+                    if other_items is not None:
+                        row_copy['_counterpart_items'] = other_items
+                        row_copy['_counterpart_error'] = False
+                    else:
+                        row_copy.pop('_counterpart_items', None)
+                        row_copy['_counterpart_error'] = True
+                else:
+                    row_copy.pop('_counterpart_items', None)
+                    row_copy['_counterpart_error'] = False
+                self.show_server_transaction_details(row_copy, res)
+
+            Clock.schedule_once(_apply, 0)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _force_sync_missing_transfer(self, source_item: dict, is_missing_local: bool):
         if self.is_transaction_in_progress:
