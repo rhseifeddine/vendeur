@@ -1367,12 +1367,15 @@ class NoMenuTextField(MDTextField):
 
 
 class SmartTextField(MDTextField):
+    _HARAKAT_RE = re.compile('[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed]')
 
     def __init__(self, **kwargs):
         kwargs.setdefault('font_name', 'ArabicFont')
         kwargs.setdefault('font_name_hint_text', 'ArabicFont')
         kwargs.setdefault('keyboard_suggestions', False)
         self._raw_text = str(kwargs.get('text', '') or '')
+        self._logical_cursor = len(self._raw_text)
+        self._expected_visual_col = None
         self._updating_display = False
         self._cursor_ev = None
         self.base_direction = 'ltr'
@@ -1381,45 +1384,238 @@ class SmartTextField(MDTextField):
         self.font_name = 'ArabicFont'
         self.font_name_hint_text = 'ArabicFont'
         self.keyboard_suggestions = False
-        if self._raw_text:
+        if self._raw_text and not self.password:
             self._update_display()
+        elif self.password:
+            self._expected_visual_col = len(self._raw_text)
         Clock.schedule_once(self._sync_hint_position, 0)
 
-    def _apply_input_filter(self, substring: str, from_undo: bool = False) -> str:
+    def _apply_input_filter(self, substring: str, from_undo: bool = False, base_text: str = None, insert_pos: int = None) -> str:
         flt = getattr(self, 'input_filter', None)
         if not flt or not substring:
             return substring
         if callable(flt):
             return flt(substring, from_undo)
+        cur_text = self._raw_text if base_text is None else base_text
+        pos = len(cur_text) if insert_pos is None else insert_pos
         if flt == 'int':
-            allowed = '0123456789' if self._raw_text else '-0123456789'
-            return ''.join(ch for ch in substring if ch in allowed)
+            out = []
+            has_minus = '-' in cur_text
+            for idx, ch in enumerate(substring):
+                if ch in '0123456789':
+                    out.append(ch)
+                elif ch == '-' and pos == 0 and not has_minus and idx == 0 and not out:
+                    out.append(ch)
+                    has_minus = True
+            return ''.join(out)
         if flt == 'float':
             out = []
-            has_dot = '.' in self._raw_text
+            has_dot = '.' in cur_text
+            has_minus = '-' in cur_text
             for idx, ch in enumerate(substring):
                 if ch in '0123456789':
                     out.append(ch)
                 elif ch == '.' and not has_dot:
                     out.append(ch)
                     has_dot = True
-                elif ch == '-' and not self._raw_text and idx == 0 and not out:
+                elif ch == '-' and pos == 0 and not has_minus and idx == 0 and not out:
                     out.append(ch)
+                    has_minus = True
             return ''.join(out)
         return substring
+
+    @classmethod
+    def _clean_raw_map(cls, raw: str) -> tuple:
+        if not cls._HARAKAT_RE.search(raw):
+            return raw, None
+        clean_chars = []
+        clean_to_raw = []
+        for idx, ch in enumerate(raw):
+            if _INPUT_RESHAPER.reshape(ch):
+                clean_chars.append(ch)
+                clean_to_raw.append(idx)
+        clean_to_raw.append(len(raw))
+        return ''.join(clean_chars), clean_to_raw
+
+    @staticmethod
+    def _build_bidi_segments(clean_raw: str) -> tuple:
+        n = len(clean_raw)
+        if n == 0:
+            return False, []
+        base_rtl = False
+        for ch in clean_raw:
+            if ('\u0590' <= ch <= '\u08ff') or ('\ufb50' <= ch <= '\ufeff'):
+                base_rtl = True
+                break
+            if ('A' <= ch <= 'Z') or ('a' <= ch <= 'z'):
+                base_rtl = False
+                break
+
+        classes = []
+        for ch in clean_raw:
+            if ('A' <= ch <= 'Z') or ('a' <= ch <= 'z'):
+                classes.append('L')
+            elif '0' <= ch <= '9':
+                classes.append('EN')
+            elif ('\u0590' <= ch <= '\u08ff') or ('\ufb50' <= ch <= '\ufeff'):
+                classes.append('R')
+            else:
+                classes.append('N')
+
+        for i in range(n):
+            if classes[i] == 'N':
+                prev_c = classes[i - 1] if i > 0 else None
+                next_c = classes[i + 1] if i + 1 < n else None
+                if prev_c == 'L' and next_c == 'L':
+                    classes[i] = 'L'
+                elif clean_raw[i] in '.,/-:' and prev_c == 'EN' and next_c == 'EN':
+                    classes[i] = 'EN'
+
+        segments = []
+        i = 0
+        while i < n:
+            if classes[i] == 'L':
+                j = i + 1
+                while j < n and classes[j] == 'L':
+                    j += 1
+                segments.append(('LTR', i, j))
+                i = j
+            elif classes[i] == 'EN':
+                j = i + 1
+                while j < n and classes[j] == 'EN':
+                    j += 1
+                segments.append(('LTR', i, j))
+                i = j
+            else:
+                j = i + 1
+                while j < n and classes[j] in ('R', 'N'):
+                    j += 1
+                segments.append(('RTL', i, j))
+                i = j
+
+        ordered = list(reversed(segments)) if base_rtl else segments
+        placed = []
+        cur_v = 0
+        for kind, s, e in ordered:
+            seg_len = e - s
+            placed.append((kind, s, e, cur_v, cur_v + seg_len))
+            cur_v += seg_len
+        return base_rtl, placed
+
+    @classmethod
+    def _visual_to_logical(cls, v_idx: int, raw: str, visual_text: str) -> int:
+        if not raw:
+            return 0
+        v_idx = max(0, min(len(visual_text), int(v_idx)))
+        if not _AR_RAW_RE.search(raw):
+            return max(0, min(len(raw), v_idx))
+
+        v_clean = sum(1 for ch in visual_text[:v_idx] if ch != _AR_ANTI_LIGATURE)
+        clean_raw, clean_to_raw = cls._clean_raw_map(raw)
+        n = len(clean_raw)
+        if n == 0:
+            return 0
+        v_clean = max(0, min(n, v_clean))
+
+        _, placed = cls._build_bidi_segments(clean_raw)
+        l_clean = n
+        for kind, s, e, vs, ve in placed:
+            if vs <= v_clean <= ve:
+                if kind == 'LTR':
+                    if v_clean == vs and vs > 0:
+                        continue
+                    l_clean = s + (v_clean - vs)
+                else:
+                    l_clean = e - (v_clean - vs)
+                break
+
+        l_clean = max(0, min(n, l_clean))
+        return clean_to_raw[l_clean] if clean_to_raw is not None else l_clean
+
+    @classmethod
+    def _logical_to_visual(cls, l_idx: int, raw: str, visual_text: str) -> int:
+        if not raw or not visual_text:
+            return 0
+        l_idx = max(0, min(len(raw), int(l_idx)))
+        if not _AR_RAW_RE.search(raw):
+            return max(0, min(len(visual_text), l_idx))
+
+        clean_raw, clean_to_raw = cls._clean_raw_map(raw)
+        n = len(clean_raw)
+        if n == 0:
+            return 0
+        if clean_to_raw is not None:
+            l_clean = 0
+            for ci, r_pos in enumerate(clean_to_raw):
+                if r_pos <= l_idx:
+                    l_clean = ci
+                else:
+                    break
+            l_clean = min(n, l_clean)
+        else:
+            l_clean = l_idx
+
+        _, placed = cls._build_bidi_segments(clean_raw)
+        v_clean = 0
+        if l_clean == 0:
+            for kind, s, e, vs, ve in placed:
+                if s == 0:
+                    v_clean = ve if kind == 'RTL' else vs
+                    break
+        else:
+            target_c = l_clean - 1
+            for kind, s, e, vs, ve in placed:
+                if s <= target_c < e:
+                    v_clean = (vs + (l_clean - s)) if kind == 'LTR' else (vs + (e - l_clean))
+                    break
+
+        if _AR_ANTI_LIGATURE not in visual_text:
+            return max(0, min(len(visual_text), v_clean))
+
+        count = 0
+        for idx, ch in enumerate(visual_text):
+            if count >= v_clean:
+                return idx
+            if ch != _AR_ANTI_LIGATURE:
+                count += 1
+        return len(visual_text)
+
+    def _sync_logical_cursor_from_widget(self):
+        if self._cursor_ev is not None:
+            return
+        cur_v = self.cursor_index()
+        if self._expected_visual_col is not None and cur_v == self._expected_visual_col:
+            return
+        if self._expected_visual_col is None and not self.focus:
+            return
+        self._logical_cursor = self._visual_to_logical(cur_v, self._raw_text, self.text or '')
+
+    def _get_logical_selection_range(self):
+        if not getattr(self, 'selection_text', ''):
+            return None
+        s_from = self.selection_from
+        s_to = self.selection_to
+        if s_from == s_to:
+            return None
+        v_a = min(s_from, s_to)
+        v_b = max(s_from, s_to)
+        if v_a == 0 and v_b >= len(self.text):
+            return 0, len(self._raw_text)
+        l_a = self._visual_to_logical(v_a, self._raw_text, self.text or '')
+        l_b = self._visual_to_logical(v_b, self._raw_text, self.text or '')
+        return min(l_a, l_b), max(l_a, l_b)
 
     def set_raw_value(self, value: str):
         raw = str(value or '')
         if not self.password and getattr(self, 'input_filter', None):
-            prev = self._raw_text
-            self._raw_text = ''
-            raw = self._apply_input_filter(raw, False)
-            self._raw_text = prev
+            raw = self._apply_input_filter(raw, False, base_text='', insert_pos=0)
         self._raw_text = raw
+        self._logical_cursor = len(self._raw_text)
         if self.password:
             self._updating_display = True
             try:
                 self.text = self._raw_text
+                self._expected_visual_col = len(self.text)
             finally:
                 self._updating_display = False
             Clock.schedule_once(self._sync_hint_position, 0)
@@ -1428,24 +1624,65 @@ class SmartTextField(MDTextField):
 
     def insert_text(self, substring, from_undo=False):
         if self.password:
-            self._raw_text += substring
             super().insert_text(substring, from_undo=from_undo)
+            self._raw_text = self.text or ''
+            self._logical_cursor = self.cursor_index()
+            self._expected_visual_col = self._logical_cursor
             return
-        filtered = self._apply_input_filter(substring, from_undo)
+        if not substring:
+            return
+        sel = self._get_logical_selection_range()
+        if sel is not None:
+            lo, hi = sel
+            base = self._raw_text[:lo] + self._raw_text[hi:]
+            pos = lo
+            self.cancel_selection()
+        else:
+            self._sync_logical_cursor_from_widget()
+            pos = max(0, min(len(self._raw_text), self._logical_cursor))
+            base = self._raw_text
+
+        filtered = self._apply_input_filter(substring, from_undo, base_text=base, insert_pos=pos)
         if not filtered:
+            if sel is not None:
+                self._raw_text = base
+                self._logical_cursor = pos
+                self._update_display()
             return
-        self._raw_text += filtered
+        self._raw_text = base[:pos] + filtered + base[pos:]
+        self._logical_cursor = pos + len(filtered)
         self._update_display()
 
     def do_backspace(self, from_undo=False, mode='bkspc'):
         if self.password:
-            if self._raw_text:
-                self._raw_text = self._raw_text[:-1]
             super().do_backspace(from_undo=from_undo, mode=mode)
+            self._raw_text = self.text or ''
+            self._logical_cursor = self.cursor_index()
+            self._expected_visual_col = self._logical_cursor
             return
         if not self._raw_text:
             return
-        self._raw_text = self._raw_text[:-1]
+        sel = self._get_logical_selection_range()
+        if sel is not None:
+            lo, hi = sel
+            self.cancel_selection()
+            self._raw_text = self._raw_text[:lo] + self._raw_text[hi:]
+            self._logical_cursor = lo
+            self._update_display()
+            return
+
+        self._sync_logical_cursor_from_widget()
+        pos = max(0, min(len(self._raw_text), self._logical_cursor))
+        if mode == 'del':
+            if pos >= len(self._raw_text):
+                return
+            self._raw_text = self._raw_text[:pos] + self._raw_text[pos + 1:]
+            self._logical_cursor = pos
+        else:
+            if pos <= 0:
+                return
+            self._raw_text = self._raw_text[:pos - 1] + self._raw_text[pos:]
+            self._logical_cursor = pos - 1
         self._update_display()
 
     def _update_display(self):
@@ -1455,10 +1692,18 @@ class SmartTextField(MDTextField):
             self._update_alignment(self._raw_text)
         finally:
             self._updating_display = False
+        target_v = self._logical_to_visual(self._logical_cursor, self._raw_text, self.text)
+        self._expected_visual_col = target_v
         if self._cursor_ev:
             self._cursor_ev.cancel()
-        self._cursor_ev = Clock.schedule_once(self._set_cursor_to_end, 0)
+        self._cursor_ev = Clock.schedule_once(lambda dt, tv=target_v: self._apply_visual_cursor(tv), 0)
         Clock.schedule_once(self._sync_hint_position, 0)
+
+    def _apply_visual_cursor(self, target_v: int):
+        self._cursor_ev = None
+        safe_v = max(0, min(len(self.text), int(target_v)))
+        self._expected_visual_col = safe_v
+        self.cursor = self.get_cursor_from_index(safe_v)
 
     def _sync_hint_position(self, dt=0):
         if self.text and not self.focus:
@@ -1481,7 +1726,9 @@ class SmartTextField(MDTextField):
 
     def _set_cursor_to_end(self, dt):
         self._cursor_ev = None
-        self.cursor = (len(self.text), 0)
+        target_v = self._logical_to_visual(len(self._raw_text), self._raw_text, self.text)
+        self._expected_visual_col = target_v
+        self.cursor = self.get_cursor_from_index(target_v)
 
     def _update_alignment(self, text: str):
         if not text:
@@ -1491,6 +1738,15 @@ class SmartTextField(MDTextField):
         has_arabic = bool(_AR_RAW_RE.search(text))
         self.halign = 'right' if has_arabic else 'left'
         self.base_direction = 'rtl' if has_arabic else 'ltr'
+
+    def on_password(self, instance, value):
+        parent_on_pw = getattr(super(), 'on_password', None)
+        if callable(parent_on_pw):
+            parent_on_pw(instance, value)
+        if not value:
+            self._raw_text = self.text or ''
+            self._logical_cursor = self.cursor_index()
+            self._expected_visual_col = self._logical_cursor
 
     def get_value(self) -> str:
         if self.password:
@@ -1510,9 +1766,12 @@ class SmartTextField(MDTextField):
             return
         if self.password:
             self._raw_text = value or ''
+            self._logical_cursor = len(self._raw_text)
             return
         if value == '' and self._raw_text != '':
             self._raw_text = ''
+            self._logical_cursor = 0
+            self._expected_visual_col = 0
             self._update_alignment('')
 
 
@@ -1782,15 +2041,47 @@ class CartRecycleView(_SmoothRecycleView):
 
 
 class HistoryRecycleView(_SmoothRecycleView):
-    pass
+    def on_scroll_y(self, instance, value):
+        if getattr(self, '_restoring_scroll', False):
+            return
+        app = MDApp.get_running_app()
+        if not app:
+            return
+        if value <= 0.15 and not self.loading_lock and len(self.data) >= 15:
+            if self is getattr(app, 'rv_history', None):
+                if not getattr(app, 'is_loading_more_history', False) and getattr(app, 'history_page_offset', 0) < len(getattr(app, 'history_list_source', [])):
+                    self.loading_lock = True
+                    app.load_more_history()
+            elif self is getattr(app, 'rv_entity_history', None):
+                if not getattr(app, 'is_loading_more_eh', False) and getattr(app, 'eh_page_offset', 0) < len(getattr(app, 'eh_list_source', [])):
+                    self.loading_lock = True
+                    app.load_more_entity_history()
 
 
 class MgmtEntityRecycleView(_SmoothRecycleView):
-    pass
+    def on_scroll_y(self, instance, value):
+        if getattr(self, '_restoring_scroll', False):
+            return
+        app = MDApp.get_running_app()
+        if not app:
+            return
+        if value <= 0.15 and not self.loading_lock and not getattr(app, 'is_loading_more_mgmt', False) and len(self.data) >= 15:
+            if getattr(app, 'mgmt_page_offset', 0) < len(getattr(app, 'mgmt_list_source', [])):
+                self.loading_lock = True
+                app.load_more_mgmt_entities()
 
 
 class EntityRecycleView(_SmoothRecycleView):
-    pass
+    def on_scroll_y(self, instance, value):
+        if getattr(self, '_restoring_scroll', False):
+            return
+        app = MDApp.get_running_app()
+        if not app:
+            return
+        if value <= 0.15 and not self.loading_lock and not getattr(app, 'is_loading_more_entity', False) and len(self.data) >= 15:
+            if getattr(app, 'entity_page_offset', 0) < len(getattr(app, 'entity_list_source', [])):
+                self.loading_lock = True
+                app.load_more_entities()
 
 
 class ProductRecycleView(_SmoothRecycleView):
@@ -1863,6 +2154,30 @@ class StockApp(MDApp):
         self.current_page_offset = 0
         self.batch_size = 50
         self.is_loading_more = False
+
+        self.entity_list_source = []
+        self.entity_page_offset = 0
+        self.is_loading_more_entity = False
+        self._entity_seq = 0
+        self._entity_search_seq = 0
+
+        self.mgmt_list_source = []
+        self.mgmt_page_offset = 0
+        self.is_loading_more_mgmt = False
+        self._mgmt_seq = 0
+        self._mgmt_search_seq = 0
+
+        self.history_list_source = []
+        self.history_page_offset = 0
+        self.is_loading_more_history = False
+        self._history_seq = 0
+        self._history_local_rows = []
+
+        self.eh_list_source = []
+        self.eh_page_offset = 0
+        self.is_loading_more_eh = False
+        self._eh_seq = 0
+
         self.current_entity_type_mgmt = 'account'
         self.current_entity_sort = 'name'
         self.current_history_filter = 'ALL'
@@ -2704,14 +3019,33 @@ class StockApp(MDApp):
 
         rv._scroll_gen = getattr(rv, '_scroll_gen', 0) + 1
         gen = rv._scroll_gen
+        lm = getattr(rv, 'layout_manager', None)
+
+        prev_h_cb = getattr(rv, '_pending_h_cb', None)
+        if prev_h_cb and lm:
+            try:
+                lm.unbind(height=prev_h_cb)
+            except Exception:
+                pass
+            rv._pending_h_cb = None
+
+        def _get_pad_y(layout_mgr) -> float:
+            if not layout_mgr:
+                return 0.0
+            pad = list(getattr(layout_mgr, 'padding', None) or [0, 0, 0, 0])
+            if len(pad) >= 4:
+                return float(pad[1]) + float(pad[3])
+            if len(pad) >= 2:
+                return float(pad[1]) * 2.0
+            if len(pad) == 1:
+                return float(pad[0]) * 2.0
+            return 0.0
 
         if reset:
             rv._restoring_scroll = True
             rv.data = new_data
             rv.refresh_from_data()
             rv.scroll_y = 1.0
-
-            lm = getattr(rv, 'layout_manager', None)
 
             def _compute_scrollable_h() -> float:
                 if lm is None or rv.height <= 0:
@@ -2720,9 +3054,7 @@ class StockApp(MDApp):
                 if c_h <= 0 and new_data:
                     item_h = float(lm.default_size[1] or dp(88))
                     sp = float(lm.spacing or 0)
-                    pad = lm.padding or [0, 0, 0, 0]
-                    pad_y = float(pad[1]) + float(pad[3]) if len(pad) >= 4 else 0.0
-                    c_h = pad_y + len(new_data) * item_h + max(0, len(new_data) - 1) * sp
+                    c_h = _get_pad_y(lm) + len(new_data) * item_h + max(0, len(new_data) - 1) * sp
                 return max(0.0, c_h - float(rv.height))
 
             def _apply_top(*_):
@@ -2732,6 +3064,8 @@ class StockApp(MDApp):
                 eff = getattr(rv, 'effect_y', None)
                 if eff is not None:
                     eff.velocity = 0.0
+                    if hasattr(eff, 'overscroll'):
+                        eff.overscroll = 0.0
                     eff.min = -scrollable_h
                     eff.max = 0.0
                     eff.value = -scrollable_h
@@ -2757,12 +3091,10 @@ class StockApp(MDApp):
         old_count = len(rv.data)
         old_sy = max(0.0, min(1.0, float(rv.scroll_y)))
         vp_h = max(1.0, float(rv.height))
-        lm = getattr(rv, 'layout_manager', None)
         if lm:
             item_h = float(lm.default_size[1] or dp(88))
             sp = float(lm.spacing or 0)
-            pad = lm.padding or [0, 0, 0, 0]
-            pad_y = float(pad[1]) + float(pad[3]) if len(pad) >= 4 else 0.0
+            pad_y = _get_pad_y(lm)
         else:
             item_h, sp, pad_y = float(dp(88)), float(dp(8)), 0.0
 
@@ -2775,42 +3107,73 @@ class StockApp(MDApp):
         dist_from_top = (1.0 - old_sy) * max(0.0, old_h - vp_h)
 
         rv._restoring_scroll = True
-        rv.data.extend(new_data)
-        est_new_h = _calc_h(len(rv.data))
-        rv.refresh_from_data()
 
         def _apply_exact_scroll(*_):
             if getattr(rv, '_scroll_gen', 0) != gen:
                 return
             cur_vp_h = max(1.0, float(rv.height))
             cur_lm = getattr(rv, 'layout_manager', None)
-            actual_h = float(cur_lm.height) if (cur_lm and getattr(cur_lm, 'height', 0) > old_h) else est_new_h
+            lm_h = float(getattr(cur_lm, 'height', 0) or 0) if cur_lm else 0.0
+            actual_h = lm_h if lm_h > old_h else est_new_h
+            eff = getattr(rv, 'effect_y', None)
             if actual_h <= cur_vp_h:
                 target_sy = 1.0
-                if getattr(rv, 'effect_y', None):
-                    rv.effect_y.min = 0.0
-                    rv.effect_y.max = 0.0
-                    rv.effect_y.value = 0.0
-                    rv.effect_y.velocity = 0.0
+                if eff is not None:
+                    eff.min = 0.0
+                    eff.max = 0.0
+                    eff.value = 0.0
+                    eff.velocity = 0.0
+                    if hasattr(eff, 'overscroll'):
+                        eff.overscroll = 0.0
             else:
                 scrollable_h = max(1.0, actual_h - cur_vp_h)
                 clamped_dist = max(0.0, min(scrollable_h, dist_from_top))
                 target_sy = max(0.0, min(1.0, 1.0 - (clamped_dist / scrollable_h)))
                 target_eff = -target_sy * scrollable_h
-                if getattr(rv, 'effect_y', None):
-                    rv.effect_y.min = -scrollable_h
-                    rv.effect_y.max = 0.0
-                    rv.effect_y.value = target_eff
-            rv.scroll_y = target_sy
+                if eff is not None:
+                    if hasattr(eff, 'overscroll'):
+                        eff.overscroll = 0.0
+                    if old_sy <= 0.01:
+                        eff.velocity = 0.0
+                    eff.min = -scrollable_h
+                    eff.max = 0.0
+                    eff.value = target_eff
+            if lm_h >= actual_h - 1.0 or actual_h <= cur_vp_h:
+                rv.scroll_y = target_sy
+
+        def _on_lm_height(inst, val):
+            if getattr(rv, '_scroll_gen', 0) != gen:
+                try:
+                    inst.unbind(height=_on_lm_height)
+                except Exception:
+                    pass
+                return
+            if float(val or 0) > old_h:
+                _apply_exact_scroll()
+
+        if lm is not None:
+            rv._pending_h_cb = _on_lm_height
+            lm.bind(height=_on_lm_height)
+
+        rv.data.extend(new_data)
+        est_new_h = _calc_h(len(rv.data))
+        rv.refresh_from_data()
 
         def _release_scroll_lock(*_):
             if getattr(rv, '_scroll_gen', 0) != gen:
                 return
+            if lm is not None and getattr(rv, '_pending_h_cb', None) is _on_lm_height:
+                try:
+                    lm.unbind(height=_on_lm_height)
+                except Exception:
+                    pass
+                rv._pending_h_cb = None
+            _apply_exact_scroll()
             rv._restoring_scroll = False
             rv.loading_lock = False
 
         Clock.schedule_once(_apply_exact_scroll, 0)
-        Clock.schedule_once(_release_scroll_lock, 0.02)
+        Clock.schedule_once(_release_scroll_lock, 0.04)
 
     def build(self):
         Builder.load_string(KV_BUILDER)
@@ -2872,10 +3235,17 @@ class StockApp(MDApp):
             line_color=(0.24, 0.27, 0.33, 1),
             line_width=1,
             elevation=0,
-            padding=[dp(14), 0],
-            spacing=dp(8),
+            padding=[dp(12), dp(6), dp(12), dp(6)],
+            spacing=0,
         )
-        self.status_bar_bg.add_widget(MDBoxLayout())
+        self._status_spacer_l = MDBoxLayout(size_hint_x=1)
+        self._status_inner_box = MDBoxLayout(
+            orientation='horizontal',
+            size_hint=(None, None),
+            height=dp(24),
+            spacing=dp(8),
+            pos_hint={'center_y': 0.5},
+        )
         self.status_bar_icon = MDIcon(
             icon='wifi-sync',
             theme_text_color='Custom',
@@ -2891,14 +3261,24 @@ class StockApp(MDApp):
             valign='middle',
             theme_text_color='Custom',
             text_color=(1, 1, 1, 1),
-            font_style='Caption',
+            font_name='ArabicFont',
+            font_size='12sp',
             bold=True,
-            adaptive_width=True,
+            size_hint=(None, None),
+            height=dp(24),
+            shorten=False,
+            max_lines=0,
             pos_hint={'center_y': 0.5},
         )
-        self.status_bar_bg.add_widget(self.status_bar_icon)
-        self.status_bar_bg.add_widget(self.status_bar_label)
-        self.status_bar_bg.add_widget(MDBoxLayout())
+        self._status_spacer_r = MDBoxLayout(size_hint_x=1)
+        self._status_inner_box.add_widget(self.status_bar_icon)
+        self._status_inner_box.add_widget(self.status_bar_label)
+        self.status_bar_bg.add_widget(self._status_spacer_l)
+        self.status_bar_bg.add_widget(self._status_inner_box)
+        self.status_bar_bg.add_widget(self._status_spacer_r)
+        self.status_bar_bg.bind(width=self._sync_status_bar_fit)
+        self.status_bar_label.bind(text=self._sync_status_bar_fit)
+        Clock.schedule_once(self._sync_status_bar_fit, 0)
         self.root_box.add_widget(self.status_bar_bg)
 
         self.init_servers_config()
@@ -3416,7 +3796,11 @@ class StockApp(MDApp):
             return
 
         Clock.schedule_once(lambda dt: setattr(self.online_act_btn, 'text', 'Envoi de la demande...'), 0)
-        msg = f'📱 **Demande d\'activation MagPro Vendeur**\n\n💻 **ID Appareil:** `{device_id}`'
+        msg = (
+            f"📱 *Demande d'activation - {APP_NAME}*\n\n"
+            f"🏷 *Version :* `v{APP_VERSION}`\n"
+            f"💻 *ID Appareil :* `{device_id}`"
+        )
         reply_markup = {
             'inline_keyboard': [
                 [{'text': '✅ Activer', 'callback_data': f'ACT_OK|VEND|{device_id}'}],
@@ -3465,14 +3849,14 @@ class StockApp(MDApp):
                                 if parts[0] == 'ACT_OK':
                                     requests.post(
                                         f'https://api.telegram.org/bot{bot_token}/answerCallbackQuery',
-                                        json={'callback_query_id': cb_id, 'text': 'Activé ✅'},
+                                        json={'callback_query_id': cb_id, 'text': 'Application activée ✅'},
                                     )
                                     requests.post(
                                         f'https://api.telegram.org/bot{bot_token}/editMessageText',
                                         json={
                                             'chat_id': master_admin_id,
                                             'message_id': msg_id,
-                                            'text': msg + '\n\n✅ **Statut : Activé**',
+                                            'text': msg + '\n\n✅ *Statut : Activée avec succès*',
                                             'parse_mode': 'Markdown',
                                         },
                                     )
@@ -3481,14 +3865,14 @@ class StockApp(MDApp):
                                 if parts[0] == 'ACT_NO':
                                     requests.post(
                                         f'https://api.telegram.org/bot{bot_token}/answerCallbackQuery',
-                                        json={'callback_query_id': cb_id, 'text': 'Refusé ❌'},
+                                        json={'callback_query_id': cb_id, 'text': 'Demande refusée ❌'},
                                     )
                                     requests.post(
                                         f'https://api.telegram.org/bot{bot_token}/editMessageText',
                                         json={
                                             'chat_id': master_admin_id,
                                             'message_id': msg_id,
-                                            'text': msg + '\n\n❌ **Statut : Refusé**',
+                                            'text': msg + '\n\n❌ *Statut : Demande refusée*',
                                             'parse_mode': 'Markdown',
                                         },
                                     )
@@ -3498,6 +3882,22 @@ class StockApp(MDApp):
                         txt = str(message.get('text', '')).strip().lower()
                         chat_id = str(message.get('chat', {}).get('id', ''))
                         if chat_id == str(master_admin_id) and txt == expected_key:
+                            try:
+                                requests.post(
+                                    f'https://api.telegram.org/bot{bot_token}/sendMessage',
+                                    json={
+                                        'chat_id': master_admin_id,
+                                        'text': (
+                                            f"✅ *Application activée avec succès !*\n\n"
+                                            f"📱 *Application :* {APP_NAME} (`v{APP_VERSION}`)\n"
+                                            f"💻 *ID Appareil :* `{device_id}`"
+                                        ),
+                                        'parse_mode': 'Markdown',
+                                    },
+                                    timeout=10,
+                                )
+                            except Exception:
+                                pass
                             Clock.schedule_once(lambda dt: self._apply_online_activation_ui(expected_key), 0)
                             return
             except Exception:
@@ -3864,6 +4264,65 @@ class StockApp(MDApp):
         else:
             Clock.schedule_once(lambda dt, t=str(text), m=msg_type: self._apply_notify_ui(t, m), 0)
 
+    def _sync_status_bar_fit(self, *args):
+        bar = getattr(self, 'status_bar_bg', None)
+        lbl = getattr(self, 'status_bar_label', None)
+        ico = getattr(self, 'status_bar_icon', None)
+        inner = getattr(self, '_status_inner_box', None)
+        sp_l = getattr(self, '_status_spacer_l', None)
+        sp_r = getattr(self, '_status_spacer_r', None)
+        if not bar or not lbl or not ico or not inner or not sp_l or not sp_r:
+            return
+        if bar.width <= 0:
+            return
+
+        pad = list(getattr(bar, 'padding', None) or [dp(12), dp(6), dp(12), dp(6)])
+        pad_x = (float(pad[0]) + float(pad[2])) if len(pad) >= 4 else (float(pad[0]) * 2.0)
+        pad_y = (float(pad[1]) + float(pad[3])) if len(pad) >= 4 else (float(pad[1]) * 2.0)
+        gap = float(getattr(inner, 'spacing', dp(8)) or 0)
+        ico_w = float(ico.width or dp(18))
+        max_lbl_w = max(dp(20), float(bar.width) - pad_x - ico_w - gap)
+
+        cur_sp = 12.0
+        min_sp = 10.5
+        lbl.shorten = False
+        lbl.max_lines = 0
+        lbl.text_size = (None, None)
+        lbl.font_size = f'{cur_sp}sp'
+        lbl.texture_update()
+        nat_w, nat_h = lbl.texture_size
+
+        while nat_w > max_lbl_w and cur_sp > min_sp:
+            cur_sp = max(min_sp, cur_sp - 0.5)
+            lbl.font_size = f'{cur_sp}sp'
+            lbl.texture_update()
+            nat_w, nat_h = lbl.texture_size
+
+        if nat_w <= max_lbl_w:
+            sp_l.size_hint_x = 1
+            sp_r.size_hint_x = 1
+            lbl.halign = 'center'
+            lbl.text_size = (None, None)
+            lbl.width = max(dp(1), float(nat_w))
+            lbl.height = max(dp(22), float(nat_h))
+            inner.width = ico_w + gap + lbl.width
+            inner.height = max(float(ico.height or dp(18)), lbl.height)
+            bar.height = max(dp(40), inner.height + pad_y + dp(2))
+        else:
+            sp_l.size_hint_x = 0
+            sp_l.width = 0
+            sp_r.size_hint_x = 0
+            sp_r.width = 0
+            lbl.halign = 'left'
+            lbl.text_size = (max_lbl_w, None)
+            lbl.texture_update()
+            _, wrap_h = lbl.texture_size
+            lbl.width = max_lbl_w
+            lbl.height = max(dp(22), float(wrap_h))
+            inner.width = ico_w + gap + max_lbl_w
+            inner.height = max(float(ico.height or dp(18)), lbl.height)
+            bar.height = max(dp(40), inner.height + pad_y + dp(4))
+
     def _apply_notify_ui(self, text: str, msg_type: str):
         if not self.status_bar_label or not self.status_bar_bg:
             return
@@ -3874,16 +4333,19 @@ class StockApp(MDApp):
             'info': ((0.14, 0.36, 0.65, 1), (0.10, 0.28, 0.54, 1), 'information-outline'),
         }
         bg_c, line_c, ico_name = styles.get(msg_type, styles['info'])
+        clean_text = re.sub(r'\s+', ' ', str(text or '')).strip()
         Animation.cancel_all(self.status_bar_bg)
         self.status_bar_label.markup = False
-        self.status_bar_label.text = text
+        self.status_bar_label.text = ar_visual(clean_text)
         if self.status_bar_icon:
             self.status_bar_icon.icon = ico_name
             self.status_bar_icon.text_color = (1, 1, 1, 1)
+        self._sync_status_bar_fit()
         Animation(md_bg_color=bg_c, line_color=line_c, duration=0.18).start(self.status_bar_bg)
         if self._notify_event:
             self._notify_event.cancel()
-        self._notify_event = Clock.schedule_once(self._reset_notification_state, 3.0)
+        duration = 4.0 if len(clean_text) > 45 else 3.0
+        self._notify_event = Clock.schedule_once(self._reset_notification_state, duration)
 
     def _reset_notification_state(self, dt):
         if not self.status_bar_label or not self.status_bar_bg:
@@ -3897,6 +4359,7 @@ class StockApp(MDApp):
             if self.status_bar_icon:
                 self.status_bar_icon.icon = 'pause-circle-outline'
                 self.status_bar_icon.text_color = (1, 1, 1, 1)
+            self._sync_status_bar_fit()
             return
 
         pending = len([
@@ -3961,6 +4424,7 @@ class StockApp(MDApp):
                 self.status_bar_icon.icon = 'wifi-off'
                 self.status_bar_icon.text_color = (0.78, 0.82, 0.88, 1)
             self.status_bar_label.text = 'Hors Ligne'
+        self._sync_status_bar_fit()
 
     def fetch_store_info(self):
         if not self.is_server_reachable:
@@ -4819,7 +5283,7 @@ class StockApp(MDApp):
 
     @mainthread
     def _update_store_status_ui(self, index: int, is_online: bool):
-        if not getattr(self, 'dialog_select_magasin', None):
+        if not getattr(self, 'dialog_select_magasin', None) or not self.dialog_select_magasin.parent:
             return
         self.store_online_flags[index] = is_online
         icon_w = self.store_status_icons.get(index)
@@ -5145,13 +5609,12 @@ class StockApp(MDApp):
                 on_release=lambda x, idx=original_idx: _select_store(idx),
             )
             pill = self._ui_icon_pill('wifi-sync', (0.92, 0.94, 0.97, 1), (0.5, 0.5, 0.5, 1), size_dp=34, radius=10, icon_size='19sp')
-            self.store_status_icons_mgr = getattr(self, 'store_status_icons_mgr', {})
             self.mgr_status_icons[original_idx] = pill._ico
             card.add_widget(pill)
 
             card.add_widget(
                 MDLabel(
-                    text=self.fix_text(srv.get('name', 'Magasin')),
+                    text=self.fix_text(srv.get('name', f'Magasin {original_idx + 1}')),
                     bold=True,
                     font_style='Subtitle2',
                     font_size='14.5sp',
@@ -5239,7 +5702,7 @@ class StockApp(MDApp):
                     continue
 
             def _apply(dt):
-                if not getattr(self, 'stores_dialog', None):
+                if not getattr(self, 'stores_dialog', None) or not self.stores_dialog.parent:
                     return
                 ic = self.mgr_status_icons.get(idx)
                 lb = self.mgr_status_labels.get(idx)
@@ -7649,41 +8112,88 @@ class StockApp(MDApp):
         filename = os.path.basename(str(image_path_from_server).replace('\\', '/'))
         if not filename:
             return ''
-        local_path = os.path.join(self.image_cache_dir, filename)
+        cache_dir = getattr(self, 'image_cache_dir', os.path.join(self.user_data_dir, 'img_cache'))
+        os.makedirs(cache_dir, exist_ok=True)
+        local_path = os.path.join(cache_dir, filename)
         if os.path.exists(local_path) and os.path.getsize(local_path) > 0:
             return local_path
+        if not self.is_server_reachable:
+            return ''
         clean_path = str(image_path_from_server).replace('\\', '/')
         server_url = f'{self.api_base}/api/images/{urllib.parse.quote(clean_path)}'
+
+        lock = getattr(self, '_img_dl_lock', None)
+        if lock is None:
+            lock = threading.Lock()
+            self._img_dl_lock = lock
         downloading = getattr(self, '_downloading_images', None)
         if downloading is None:
             downloading = set()
             self._downloading_images = downloading
-        if local_path not in downloading:
-            downloading.add(local_path)
+
+        should_download = False
+        with lock:
+            if local_path not in downloading:
+                downloading.add(local_path)
+                should_download = True
+
+        if should_download:
+            def _release_dl(lp=local_path):
+                with lock:
+                    downloading.discard(lp)
+
             UrlRequest(
                 server_url,
+                req_headers={'Accept': 'image/*, */*'},
                 on_success=lambda r, res, lp=local_path: self._save_cached_image(lp, res),
-                on_failure=lambda r, e, lp=local_path: self._downloading_images.discard(lp),
-                on_error=lambda r, e, lp=local_path: self._downloading_images.discard(lp),
+                on_failure=lambda r, e, lp=local_path: _release_dl(lp),
+                on_error=lambda r, e, lp=local_path: _release_dl(lp),
             )
-        return server_url
+        return ''
 
     def _save_cached_image(self, local_path: str, raw_bytes):
+        lock = getattr(self, '_img_dl_lock', None)
         downloading = getattr(self, '_downloading_images', None)
         if downloading is not None:
-            downloading.discard(local_path)
-        if isinstance(raw_bytes, bytes) and len(raw_bytes) > 64:
-            tmp_path = f'{local_path}.tmp'
+            if lock is not None:
+                with lock:
+                    downloading.discard(local_path)
+            else:
+                downloading.discard(local_path)
+        if not isinstance(raw_bytes, bytes) or len(raw_bytes) <= 64:
+            return
+        if raw_bytes[:32].lstrip().startswith((b'{', b'[', b'<')):
+            return
+        tmp_path = f'{local_path}.tmp'
+        try:
+            with open(tmp_path, 'wb') as f:
+                f.write(raw_bytes)
+            os.replace(tmp_path, local_path)
+            self._on_product_image_cached(local_path)
+            Clock.schedule_once(lambda dt, lp=local_path: self._on_product_image_cached(lp), 0.15)
+        except Exception:
             try:
-                with open(tmp_path, 'wb') as f:
-                    f.write(raw_bytes)
-                os.replace(tmp_path, local_path)
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
             except Exception:
-                try:
-                    if os.path.exists(tmp_path):
-                        os.remove(tmp_path)
-                except Exception:
-                    pass
+                pass
+
+    @mainthread
+    def _on_product_image_cached(self, local_path: str):
+        rv = getattr(self, 'rv_products', None)
+        if not rv or not rv.data:
+            return
+        target_name = os.path.basename(local_path)
+        changed = False
+        for row in rv.data:
+            raw = row.get('raw_data') or {}
+            img_path = raw.get('image', '')
+            if img_path and os.path.basename(str(img_path).replace('\\', '/')) == target_name:
+                if row.get('image_url') != local_path:
+                    row['image_url'] = local_path
+                    changed = True
+        if changed:
+            rv.refresh_from_data()
 
     def prepare_products_for_rv(self, products_list: list):
         raw_list = self._unwrap_product_list(products_list)
@@ -10715,6 +11225,8 @@ class StockApp(MDApp):
                 data['entity_name'] = ent_name
 
             def _finalize_ok():
+                edit_ctx = getattr(self, '_edit_return_context', None)
+                self._edit_return_context = None
                 self.is_transaction_in_progress = False
                 self.current_editing_server_id = None
                 self.editing_payment_amount = None
@@ -10722,14 +11234,18 @@ class StockApp(MDApp):
                 self.original_doc_type = None
                 self._maybe_print_bt_receipt(data)
                 self.fetch_dashboard_stats()
+                self.fetch_admin_stats()
                 self.notify('Succès (Facture + Excédent) ✅' if excess_amount > 0 else 'Opération enregistrée ✅', 'success')
                 self.cart = []
                 self.selected_entity = None
                 self.selected_location = LOC_STORE
                 self.update_cart_button()
                 self.go_back()
+                if edit_ctx:
+                    self._reopen_after_edit(edit_ctx, data.get('server_id'), data)
 
             def _save_offline_fallback():
+                self._edit_return_context = None
                 self.is_transaction_in_progress = False
                 self.current_editing_server_id = None
                 self.editing_payment_amount = None
@@ -11384,6 +11900,9 @@ class StockApp(MDApp):
         self._reset_notification_state(0)
 
     def open_expense_history_dialog(self, instance=None):
+        from kivy.graphics import Color, RoundedRectangle
+        from kivy.uix.recycleboxlayout import RecycleBoxLayout
+
         if getattr(self, 'expense_dialog', None):
             self.expense_dialog.dismiss()
         if getattr(self, 'history_exp_dialog', None):
@@ -11395,6 +11914,266 @@ class StockApp(MDApp):
         self.expense_start_date = today_str
         self.expense_end_date = today_str
         self.current_exp_category = FAM_ALL
+        self._exp_raw_cache = None
+        self.exp_list_source = []
+        self.exp_page_offset = 0
+        self.is_loading_more_exp = False
+        self._exp_seq = getattr(self, '_exp_seq', 0) + 1
+
+        class _ExpenseRecycleItem(RecycleDataViewBehavior, MDCard):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self.orientation = 'horizontal'
+                self.size_hint_y = None
+                self.height = dp(96)
+                self.padding = [dp(10), dp(10)]
+                self.spacing = dp(10)
+                self.radius = [12]
+                self.elevation = 0
+                self.md_bg_color = (1, 1, 1, 1)
+                self.line_color = (0.89, 0.91, 0.94, 1)
+                self.line_width = 1
+                self.raw_data = None
+                self.is_info = False
+
+                self.icon_badge = MDFloatLayout(
+                    size_hint=(None, None),
+                    size=(dp(40), dp(40)),
+                    pos_hint={'center_y': 0.5},
+                )
+                with self.icon_badge.canvas.before:
+                    self._badge_bg_color = Color(0.94, 0.95, 0.97, 1)
+                    self._badge_rect = RoundedRectangle(pos=self.icon_badge.pos, size=self.icon_badge.size, radius=[dp(20)])
+
+                def _sync_badge(inst, val):
+                    self._badge_rect.pos = inst.pos
+                    self._badge_rect.size = inst.size
+
+                self.icon_badge.bind(pos=_sync_badge, size=_sync_badge)
+
+                self.ico_cat = MDIcon(
+                    icon='cash-minus',
+                    theme_text_color='Custom',
+                    text_color=(0.80, 0.14, 0.14, 1),
+                    font_size='22sp',
+                    size_hint=(None, None),
+                    size=(dp(24), dp(24)),
+                    halign='center',
+                    valign='middle',
+                    pos_hint={'center_x': 0.5, 'center_y': 0.5},
+                )
+                self.icon_badge.add_widget(self.ico_cat)
+                self.add_widget(self.icon_badge)
+
+                info_box = MDBoxLayout(
+                    orientation='vertical',
+                    size_hint_x=1,
+                    size_hint_y=1,
+                    spacing=dp(2),
+                )
+                top_row = MDBoxLayout(
+                    orientation='horizontal',
+                    size_hint_y=None,
+                    height=dp(22),
+                    spacing=dp(6),
+                )
+                self.lbl_cat = MDLabel(
+                    text='',
+                    font_name='ArabicFont',
+                    font_style='Subtitle2',
+                    bold=True,
+                    theme_text_color='Primary',
+                    halign='left',
+                    valign='middle',
+                    max_lines=1,
+                    shorten=True,
+                    shorten_from='right',
+                    size_hint_x=0.56,
+                )
+                self.lbl_cat.bind(size=lambda inst, val: setattr(inst, 'text_size', val))
+
+                self.lbl_amt = MDLabel(
+                    text='',
+                    font_name='ArabicFont',
+                    font_style='Subtitle2',
+                    bold=True,
+                    theme_text_color='Custom',
+                    text_color=(0.82, 0.12, 0.12, 1),
+                    halign='right',
+                    valign='middle',
+                    max_lines=1,
+                    size_hint_x=0.44,
+                )
+                self.lbl_amt.bind(size=lambda inst, val: setattr(inst, 'text_size', val))
+                top_row.add_widget(self.lbl_cat)
+                top_row.add_widget(self.lbl_amt)
+                info_box.add_widget(top_row)
+
+                self.lbl_desc = MDLabel(
+                    text='',
+                    font_name='ArabicFont',
+                    font_style='Caption',
+                    theme_text_color='Secondary',
+                    halign='left',
+                    valign='center',
+                    max_lines=2,
+                    shorten=True,
+                    shorten_from='right',
+                    size_hint_y=1,
+                )
+                self.lbl_desc.bind(size=lambda inst, val: setattr(inst, 'text_size', val))
+                info_box.add_widget(self.lbl_desc)
+
+                self.lbl_meta = MDLabel(
+                    text='',
+                    font_name='ArabicFont',
+                    font_style='Caption',
+                    theme_text_color='Hint',
+                    halign='left',
+                    valign='middle',
+                    max_lines=1,
+                    shorten=True,
+                    shorten_from='right',
+                    size_hint_y=None,
+                    height=dp(16),
+                )
+                self.lbl_meta.bind(size=lambda inst, val: setattr(inst, 'text_size', val))
+                info_box.add_widget(self.lbl_meta)
+                self.add_widget(info_box)
+
+                self.acts_box = MDBoxLayout(
+                    orientation='horizontal',
+                    size_hint=(None, None),
+                    size=(dp(74), dp(34)),
+                    spacing=dp(6),
+                    pos_hint={'center_y': 0.5},
+                )
+                self.btn_edit = MDCard(
+                    size_hint=(None, None),
+                    size=(dp(34), dp(34)),
+                    radius=[10],
+                    elevation=0,
+                    md_bg_color=(0.91, 0.95, 1, 1),
+                    ripple_behavior=True,
+                    on_release=self._on_edit,
+                )
+                e_fl = MDFloatLayout()
+                e_fl.add_widget(
+                    MDIcon(
+                        icon='pencil-outline',
+                        theme_text_color='Custom',
+                        text_color=(0.08, 0.45, 0.82, 1),
+                        font_size='18sp',
+                        size_hint=(None, None),
+                        size=(dp(20), dp(20)),
+                        halign='center',
+                        valign='middle',
+                        pos_hint={'center_x': 0.5, 'center_y': 0.5},
+                    )
+                )
+                self.btn_edit.add_widget(e_fl)
+
+                self.btn_del = MDCard(
+                    size_hint=(None, None),
+                    size=(dp(34), dp(34)),
+                    radius=[10],
+                    elevation=0,
+                    md_bg_color=(1, 0.93, 0.93, 1),
+                    ripple_behavior=True,
+                    on_release=self._on_delete,
+                )
+                d_fl = MDFloatLayout()
+                d_fl.add_widget(
+                    MDIcon(
+                        icon='trash-can-outline',
+                        theme_text_color='Custom',
+                        text_color=(0.82, 0.12, 0.12, 1),
+                        font_size='18sp',
+                        size_hint=(None, None),
+                        size=(dp(20), dp(20)),
+                        halign='center',
+                        valign='middle',
+                        pos_hint={'center_x': 0.5, 'center_y': 0.5},
+                    )
+                )
+                self.btn_del.add_widget(d_fl)
+
+                self.acts_box.add_widget(self.btn_edit)
+                self.acts_box.add_widget(self.btn_del)
+                self.add_widget(self.acts_box)
+
+            def _on_edit(self, *args):
+                if self.is_info or not self.raw_data:
+                    return
+                app = MDApp.get_running_app()
+                if app:
+                    if getattr(app, 'history_exp_dialog', None):
+                        app.history_exp_dialog.dismiss()
+                    app.open_add_expense_dialog(edit_data=self.raw_data)
+
+            def _on_delete(self, *args):
+                if self.is_info or not self.raw_data:
+                    return
+                app = MDApp.get_running_app()
+                if app and self.raw_data.get('id') is not None:
+                    app.confirm_delete_expense(self.raw_data['id'])
+
+            def refresh_view_attrs(self, rv, index, data):
+                self.index = index
+                self.raw_data = data.get('raw_data')
+                self.is_info = bool(data.get('is_info', False))
+
+                self._badge_bg_color.rgba = data.get('icon_bg', [0.94, 0.95, 0.97, 1])
+                self.ico_cat.icon = data.get('icon_name', 'cash-minus')
+                self.ico_cat.text_color = data.get('icon_color', [0.80, 0.14, 0.14, 1])
+
+                self.lbl_cat.text = data.get('cat_text', '')
+                self.lbl_amt.text = data.get('amt_text', '')
+                self.lbl_desc.text = data.get('desc_text', '')
+                self.lbl_meta.text = data.get('meta_text', '')
+
+                if self.is_info:
+                    self.md_bg_color = data.get('bg_color', [0.98, 0.98, 0.99, 1])
+                    self.line_color = (0.90, 0.91, 0.94, 1)
+                    self.acts_box.size = (0, 0)
+                    self.acts_box.opacity = 0
+                    self.acts_box.disabled = True
+                    self.btn_edit.disabled = True
+                    self.btn_del.disabled = True
+                    self.lbl_cat.size_hint_x = 1.0
+                    self.lbl_amt.size_hint_x = 0.0
+                    self.lbl_meta.height = 0
+                    self.lbl_meta.opacity = 0
+                else:
+                    self.md_bg_color = data.get('bg_color', [1, 1, 1, 1])
+                    self.line_color = (0.89, 0.91, 0.94, 1)
+                    self.acts_box.size = (dp(74), dp(34))
+                    self.acts_box.opacity = 1
+                    self.acts_box.disabled = False
+                    self.btn_edit.disabled = False
+                    self.btn_del.disabled = False
+                    self.lbl_cat.size_hint_x = 0.56
+                    self.lbl_amt.size_hint_x = 0.44
+                    self.lbl_meta.height = dp(16)
+                    self.lbl_meta.opacity = 1
+
+                return super().refresh_view_attrs(rv, index, {})
+
+        class _ExpenseRecycleView(_SmoothRecycleView):
+            def __init__(self, app_ref, **kwargs):
+                super().__init__(**kwargs)
+                self.app_ref = app_ref
+
+            def on_scroll_y(self, instance, value):
+                if getattr(self, '_restoring_scroll', False):
+                    return
+                if value <= 0.15 and not self.loading_lock and len(self.data) >= 15:
+                    if (
+                        not getattr(self.app_ref, 'is_loading_more_exp', False)
+                        and getattr(self.app_ref, 'exp_page_offset', 0) < len(getattr(self.app_ref, 'exp_list_source', []))
+                    ):
+                        self.loading_lock = True
+                        self.app_ref.load_more_expenses()
 
         content = MDBoxLayout(orientation='vertical', spacing=dp(10), size_hint_y=None, height=min(dp(595), Window.height * 0.82), padding=[0, dp(2), 0, 0])
         filter_card = MDCard(orientation='vertical', size_hint=(1, None), adaptive_height=True, radius=[12], elevation=0, md_bg_color=(0.96, 0.97, 0.99, 1), line_color=(0.88, 0.9, 0.94, 1), line_width=1, padding=dp(8), spacing=dp(8))
@@ -11413,10 +12192,20 @@ class StockApp(MDApp):
         filter_card.add_widget(self.lbl_exp_period)
         content.add_widget(filter_card)
 
-        self.exp_scroll = MDScrollView(size_hint_y=1, bar_width=dp(3))
-        self.exp_list_layout = MDBoxLayout(orientation='vertical', spacing=dp(8), adaptive_height=True, padding=[0, dp(2), dp(2), dp(4)])
-        self.exp_scroll.add_widget(self.exp_list_layout)
-        content.add_widget(self.exp_scroll)
+        self.rv_expenses = _ExpenseRecycleView(self, size_hint=(1, 1))
+        lm_exp = RecycleBoxLayout(
+            default_size=(None, dp(96)),
+            default_size_hint=(1, None),
+            size_hint_y=None,
+            orientation='vertical',
+            spacing=dp(8),
+            padding=[dp(2), dp(4)],
+        )
+        lm_exp.bind(minimum_height=lm_exp.setter('height'))
+        lm_exp.viewclass = _ExpenseRecycleItem
+        self.rv_expenses.add_widget(lm_exp)
+        self.rv_expenses.viewclass = _ExpenseRecycleItem
+        content.add_widget(self.rv_expenses)
 
         total_card = MDCard(orientation='horizontal', size_hint=(1, None), height=dp(46), radius=[12], elevation=0, md_bg_color=(1, 0.95, 0.95, 1), line_color=(0.92, 0.72, 0.72, 1), line_width=1, padding=[dp(14), 0])
         total_card.add_widget(MDLabel(text='TOTAL DÉPENSES', font_style='Caption', bold=True, theme_text_color='Custom', text_color=(0.75, 0.15, 0.15, 1), valign='middle', size_hint_x=0.45))
@@ -11497,71 +12286,165 @@ class StockApp(MDApp):
             else:
                 self.btn_exp_filter.md_bg_color = (0, 0.55, 0.8, 1)
                 self.lbl_exp_filter.text = f'FILTRE : {code}'
-        self.fetch_expenses_list()
+
+        cache = getattr(self, '_exp_raw_cache', None)
+        if cache and cache.get('start') == self.expense_start_date and cache.get('end') == self.expense_end_date:
+            self._exp_seq = getattr(self, '_exp_seq', 0) + 1
+            seq = self._exp_seq
+            self.exp_list_source = []
+            self.exp_page_offset = 0
+            self.is_loading_more_exp = False
+            if getattr(self, 'rv_expenses', None):
+                self.rv_expenses.loading_lock = False
+            threading.Thread(
+                target=self._prepare_expenses_worker,
+                args=(cache.get('data', []), code, seq),
+                daemon=True,
+            ).start()
+        else:
+            self.fetch_expenses_list()
 
     def fetch_expenses_list(self):
-        self.exp_list_layout.clear_widgets()
+        self._exp_seq = getattr(self, '_exp_seq', 0) + 1
+        seq = self._exp_seq
+        self._exp_raw_cache = None
+        self.exp_list_source = []
+        self.exp_page_offset = 0
+        self.is_loading_more_exp = False
+        if getattr(self, 'rv_expenses', None):
+            self.rv_expenses.loading_lock = False
+        if getattr(self, 'lbl_exp_total', None):
+            self.lbl_exp_total.text = '0,00 DA'
+
         if not self.is_server_reachable:
-            self.exp_list_layout.add_widget(MDLabel(text='Historique indisponible hors ligne.', halign='center', theme_text_color='Hint'))
+            if getattr(self, 'rv_expenses', None):
+                self._preserve_rv_scroll_on_append(
+                    self.rv_expenses,
+                    [{
+                        'cat_text': 'Hors Ligne',
+                        'amt_text': '',
+                        'desc_text': 'Historique indisponible hors ligne.',
+                        'meta_text': '',
+                        'icon_name': 'wifi-off',
+                        'icon_color': [0.5, 0.5, 0.5, 1],
+                        'icon_bg': [0.93, 0.94, 0.96, 1],
+                        'bg_color': [1, 1, 1, 1],
+                        'is_info': True,
+                        'raw_data': None,
+                    }],
+                    reset=True,
+                )
             return
-        url = f'{self.api_base}/api/get_expenses?start_date={self.expense_start_date}&end_date={self.expense_end_date}'
+
+        if getattr(self, 'rv_expenses', None):
+            self._preserve_rv_scroll_on_append(
+                self.rv_expenses,
+                [{
+                    'cat_text': 'Chargement...',
+                    'amt_text': '',
+                    'desc_text': 'Veuillez patienter',
+                    'meta_text': '',
+                    'icon_name': 'timer-sand',
+                    'icon_color': [0.5, 0.5, 0.5, 1],
+                    'icon_bg': [0.94, 0.95, 0.97, 1],
+                    'bg_color': [1, 1, 1, 1],
+                    'is_info': True,
+                    'raw_data': None,
+                }],
+                reset=True,
+            )
+
+        req_start = self.expense_start_date
+        req_end = self.expense_end_date
+        url = f'{self.api_base}/api/get_expenses?start_date={req_start}&end_date={req_end}'
 
         def _on_ok(req, res):
+            if seq != getattr(self, '_exp_seq', 0):
+                return
             if not isinstance(res, dict) or res.get('status') != 'success':
                 self.notify('Erreur de chargement des dépenses.', 'error')
+                if getattr(self, 'rv_expenses', None):
+                    self._preserve_rv_scroll_on_append(
+                        self.rv_expenses,
+                        [{
+                            'cat_text': 'Erreur',
+                            'amt_text': '',
+                            'desc_text': 'Erreur de chargement des dépenses.',
+                            'meta_text': '',
+                            'icon_name': 'alert-circle-outline',
+                            'icon_color': [0.82, 0.12, 0.12, 1],
+                            'icon_bg': [1, 0.93, 0.93, 1],
+                            'bg_color': [1, 1, 1, 1],
+                            'is_info': True,
+                            'raw_data': None,
+                        }],
+                        reset=True,
+                    )
                 return
-            data = res.get('data', [])
+
+            raw_list = res.get('data', [])
+            self._exp_raw_cache = {'start': req_start, 'end': req_end, 'data': raw_list}
             cat_filter = getattr(self, 'current_exp_category', FAM_ALL)
-            if cat_filter != FAM_ALL:
-                data = [it for it in data if str(it.get('category', '')).strip() == cat_filter]
+            threading.Thread(
+                target=self._prepare_expenses_worker,
+                args=(raw_list, cat_filter, seq),
+                daemon=True,
+            ).start()
 
-            total = Decimal('0.00')
-            for item in data:
-                amt = FinancialEngine.to_decimal(item.get('amount', 0))
-                total += amt
-                cat_raw = str(item.get('category', 'Autre') or 'Autre')
-                desc_raw = str(item.get('description', '-') or '-')
-                user_raw = str(item.get('user', '') or '')
-                st = get_expense_style(cat_raw)
-                card = MDCard(
-                    orientation='horizontal',
-                    padding=[dp(10), dp(10)],
-                    spacing=dp(10),
-                    size_hint_y=None,
-                    height=dp(84),
-                    radius=[12],
-                    md_bg_color=(1, 1, 1, 1),
-                    line_color=(0.89, 0.91, 0.94, 1),
-                    line_width=1,
-                    elevation=0,
+        def _on_fail(req, err):
+            if seq != getattr(self, '_exp_seq', 0):
+                return
+            self.notify('Erreur réseau', 'error')
+            if getattr(self, 'rv_expenses', None):
+                self._preserve_rv_scroll_on_append(
+                    self.rv_expenses,
+                    [{
+                        'cat_text': 'Erreur',
+                        'amt_text': '',
+                        'desc_text': 'Erreur de connexion serveur.',
+                        'meta_text': '',
+                        'icon_name': 'wifi-off',
+                        'icon_color': [0.82, 0.12, 0.12, 1],
+                        'icon_bg': [1, 0.93, 0.93, 1],
+                        'bg_color': [1, 1, 1, 1],
+                        'is_info': True,
+                        'raw_data': None,
+                    }],
+                    reset=True,
                 )
-                card.add_widget(self._ui_icon_pill(st['icon'], st['bg'], st['color'], size_dp=40, radius=20, icon_size='22sp'))
 
-                info_box = MDBoxLayout(orientation='vertical', size_hint_x=1, spacing=dp(2), pos_hint={'center_y': 0.5})
-                top_row = MDBoxLayout(orientation='horizontal', size_hint_y=None, height=dp(22), spacing=dp(6))
-                top_row.add_widget(MDLabel(text=self.fix_text(cat_raw), font_name='ArabicFont', font_style='Subtitle2', bold=True, theme_text_color='Primary', shorten=True, shorten_from='right', size_hint_x=1, valign='middle'))
-                top_row.add_widget(MDLabel(text=FinancialEngine.format_money(amt), font_name='ArabicFont', font_style='Subtitle2', bold=True, theme_text_color='Custom', text_color=(0.82, 0.12, 0.12, 1), halign='right', valign='middle', adaptive_width=True))
-                info_box.add_widget(top_row)
-                info_box.add_widget(MDLabel(text=self.fix_text(desc_raw), font_name='ArabicFont', font_style='Caption', theme_text_color='Secondary', max_lines=2, shorten=False))
-                info_box.add_widget(MDLabel(text=f"{item['date']} | {self.fix_text(user_raw)}", font_name='ArabicFont', font_style='Caption', theme_text_color='Hint', shorten=True))
-                card.add_widget(info_box)
+        UrlRequest(url, on_success=_on_ok, on_failure=_on_fail, on_error=_on_fail, timeout=6)
 
-                acts = MDBoxLayout(orientation='horizontal', size_hint=(None, None), size=(dp(74), dp(34)), spacing=dp(6), pos_hint={'center_y': 0.5})
-                acts.add_widget(self._ui_icon_pill('pencil-outline', (0.91, 0.95, 1, 1), (0.08, 0.45, 0.82, 1), on_release=lambda x, i=item: [self.history_exp_dialog.dismiss(), self.open_add_expense_dialog(edit_data=i)], size_dp=34, icon_size='18sp'))
-                acts.add_widget(self._ui_icon_pill('trash-can-outline', (1, 0.93, 0.93, 1), (0.82, 0.12, 0.12, 1), on_release=lambda x, eid=item['id']: self.confirm_delete_expense(eid), size_dp=34, icon_size='18sp'))
-                card.add_widget(acts)
-                self.exp_list_layout.add_widget(card)
+    def _prepare_expenses_worker(self, raw_data: list, cat_filter: str, seq: int):
+        total = Decimal('0.00')
+        entries = []
+        for item in raw_data or []:
+            if seq != getattr(self, '_exp_seq', 0):
+                return
+            cat_raw = str(item.get('category', 'Autre') or 'Autre')
+            if cat_filter != FAM_ALL and cat_raw.strip() != cat_filter:
+                continue
+            amt = FinancialEngine.to_decimal(item.get('amount', 0))
+            total += amt
+            entries.append({'_server_raw': item, '_amt': amt, '_cat_raw': cat_raw})
 
-            self.lbl_exp_total.text = FinancialEngine.format_money(total)
-            if not data:
-                empty_card = MDCard(orientation='vertical', size_hint=(1, None), height=dp(140), radius=[12], elevation=0, md_bg_color=(0.98, 0.98, 0.99, 1), line_color=(0.90, 0.91, 0.94, 1), line_width=1, padding=dp(16), spacing=dp(8))
-                empty_card.add_widget(MDBoxLayout())
-                empty_card.add_widget(MDIcon(icon='receipt-text-outline', theme_text_color='Hint', font_size='38sp', halign='center', pos_hint={'center_x': 0.5}))
-                empty_card.add_widget(MDLabel(text='Aucune dépense sur cette période.', halign='center', font_style='Body2', theme_text_color='Hint', adaptive_height=True))
-                empty_card.add_widget(MDBoxLayout())
-                self.exp_list_layout.add_widget(empty_card)
+        if not entries:
+            entries.append({
+                '_preformatted': {
+                    'cat_text': 'Information',
+                    'amt_text': '',
+                    'desc_text': 'Aucune dépense sur cette période.',
+                    'meta_text': '',
+                    'icon_name': 'receipt-text-outline',
+                    'icon_color': [0.5, 0.5, 0.5, 1],
+                    'icon_bg': [0.93, 0.94, 0.96, 1],
+                    'bg_color': [0.98, 0.98, 0.99, 1],
+                    'is_info': True,
+                    'raw_data': None,
+                }
+            })
 
-        UrlRequest(url, on_success=_on_ok, on_failure=lambda r, e: self.notify('Erreur réseau', 'error'), on_error=lambda r, e: self.notify('Erreur réseau', 'error'), timeout=6)
+        self._apply_expenses_source(entries, total, seq)
 
     def confirm_delete_expense(self, exp_id: int):
         def _do_delete():
@@ -11591,17 +12474,6 @@ class StockApp(MDApp):
             f'{self.api_base}/api/entities?type={entity_type}&username={encoded_user}',
             on_success=lambda r, x: self._on_entities_loaded(entity_type, x),
         )
-
-    def _on_entities_loaded(self, entity_type: str, data):
-        entities = data if isinstance(data, list) else []
-        key = 'clients' if entity_type == 'account' else 'suppliers'
-        if entity_type == 'account':
-            self.all_clients = entities
-        else:
-            self.all_suppliers = entities
-        Clock.schedule_once(lambda dt: self.cache_store.put(key, data=entities), 0.1)
-        if getattr(self, 'mgmt_dialog', None) and self.current_entity_type_mgmt == entity_type:
-            self.filter_entities_for_manager(self.entity_search.get_value() if hasattr(self, 'entity_search') else '')
 
     def update_local_entity_balance(self, entity_id, change_amount: float):
         if not entity_id:
@@ -11676,6 +12548,24 @@ class StockApp(MDApp):
         self.entity_dialog.open()
         self.populate_entity_list(self.entities_source)
 
+    def _on_entities_loaded(self, entity_type: str, data):
+        entities = data if isinstance(data, list) else []
+        key = 'clients' if entity_type == 'account' else 'suppliers'
+        if entity_type == 'account':
+            self.all_clients = entities
+        else:
+            self.all_suppliers = entities
+        Clock.schedule_once(lambda dt: self.cache_store.put(key, data=entities), 0.1)
+        if getattr(self, 'mgmt_dialog', None) and self.mgmt_dialog.parent and self.current_entity_type_mgmt == entity_type:
+            self.filter_entities_for_manager(self.entity_search.get_value() if hasattr(self, 'entity_search') else '')
+        if getattr(self, 'entity_dialog', None) and self.entity_dialog.parent:
+            is_client_mode = self.current_mode in ('sale', 'return_sale', 'client_payment', 'invoice_sale', 'proforma', 'stock_out')
+            expected_type = 'account' if is_client_mode else 'supplier'
+            if expected_type == entity_type:
+                self.entities_source = entities
+                q = self.entity_search.get_value() if hasattr(self, 'entity_search') else ''
+                self.filter_entities(self.entity_search if hasattr(self, 'entity_search') else None, q)
+
     def filter_entities(self, instance, text=None):
         query = instance.get_value() if hasattr(instance, 'get_value') else (text or '')
         if self._entity_search_event:
@@ -11683,54 +12573,218 @@ class StockApp(MDApp):
         self._entity_search_event = Clock.schedule_once(lambda dt: self._start_entity_bg_search(query), 0.25)
 
     def _start_entity_bg_search(self, query: str):
-        threading.Thread(target=self._entity_search_worker, args=(query,), daemon=True).start()
+        self._entity_search_seq = getattr(self, '_entity_search_seq', 0) + 1
+        seq = self._entity_search_seq
+        source_copy = list(getattr(self, 'entities_source', []))
+        threading.Thread(target=self._entity_search_worker, args=(query, source_copy, seq), daemon=True).start()
 
-    def _entity_search_worker(self, query: str):
-        if not query:
-            self.populate_entity_list(list(self.entities_source))
+    def _entity_search_worker(self, query: str, source_list=None, search_seq: int = 0):
+        if search_seq and search_seq != getattr(self, '_entity_search_seq', 0):
             return
-        txt = query.lower()
-        filtered = [e for e in self.entities_source if txt in str(e.get('name', '')).lower() or txt in str(e.get('phone', '')).lower()]
-        self.populate_entity_list(filtered)
+        src = source_list if source_list is not None else list(getattr(self, 'entities_source', []))
+        if not query or not str(query).strip():
+            self.populate_entity_list(src, search_seq=search_seq)
+            return
+        txt = str(query).lower().strip()
+        filtered = [e for e in src if txt in str(e.get('name', '')).lower() or txt in str(e.get('phone', '')).lower()]
+        if search_seq and search_seq != getattr(self, '_entity_search_seq', 0):
+            return
+        self.populate_entity_list(filtered, search_seq=search_seq)
+
+    def load_more_expenses(self, reset: bool = False):
+        if getattr(self, 'is_loading_more_exp', False) and not reset:
+            return
+        if reset:
+            self.exp_page_offset = 0
+            self.is_loading_more_exp = False
+            if getattr(self, 'rv_expenses', None):
+                self.rv_expenses.loading_lock = False
+                self.rv_expenses.scroll_y = 1.0
+                self.rv_expenses.data = []
+
+        src = getattr(self, 'exp_list_source', [])
+        total_items = len(src)
+        if self.exp_page_offset >= total_items:
+            self.is_loading_more_exp = False
+            if getattr(self, 'rv_expenses', None):
+                self.rv_expenses.loading_lock = False
+            return
+
+        self.is_loading_more_exp = True
+        start = self.exp_page_offset
+        batch_size = getattr(self, 'batch_size', 50)
+        end = min(start + batch_size, total_items)
+        batch = src[start:end]
+        seq = getattr(self, '_exp_seq', 0)
+        threading.Thread(
+            target=self._process_expenses_batch,
+            args=(batch, reset, len(batch), seq),
+            daemon=True,
+        ).start()
+
+    def _process_expenses_batch(self, batch: list, reset: bool, batch_len: int, seq: int):
+        rv_data = []
+        for entry in batch:
+            try:
+                if seq != getattr(self, '_exp_seq', 0):
+                    return
+                if '_preformatted' in entry:
+                    rv_data.append(entry['_preformatted'])
+                    continue
+                item = entry['_server_raw']
+                amt = entry['_amt']
+                cat_raw = entry['_cat_raw']
+                desc_raw = str(item.get('description', '-') or '-')
+                user_raw = str(item.get('user', '') or '')
+                st = get_expense_style(cat_raw)
+                rv_data.append({
+                    'cat_text': self.fix_text(cat_raw),
+                    'amt_text': FinancialEngine.format_money(amt),
+                    'desc_text': self.fix_text(desc_raw),
+                    'meta_text': f"{item.get('date', '')} | {self.fix_text(user_raw)}",
+                    'icon_name': st['icon'],
+                    'icon_color': list(st['color']),
+                    'icon_bg': list(st['bg']),
+                    'bg_color': [1, 1, 1, 1],
+                    'is_info': False,
+                    'raw_data': item,
+                })
+            except Exception:
+                continue
+        self._append_expenses_to_rv(rv_data, reset, batch_len, seq)
 
     @mainthread
-    def populate_entity_list(self, entities: list):
+    def _append_expenses_to_rv(self, new_data: list, reset: bool, consumed_len: int, seq: int):
+        if seq != getattr(self, '_exp_seq', 0):
+            return
+        if not getattr(self, 'rv_expenses', None) or not getattr(self, 'history_exp_dialog', None) or not self.history_exp_dialog.parent:
+            self.is_loading_more_exp = False
+            return
+        if reset:
+            self.exp_page_offset = consumed_len
+        else:
+            self.exp_page_offset += consumed_len
+        self._preserve_rv_scroll_on_append(self.rv_expenses, new_data, reset)
+        self.is_loading_more_exp = False
+
+    @mainthread
+    def _apply_expenses_source(self, source_entries: list, total: Decimal, seq: int):
+        if seq != getattr(self, '_exp_seq', 0):
+            return
+        if not getattr(self, 'history_exp_dialog', None) or not self.history_exp_dialog.parent:
+            return
+        if getattr(self, 'lbl_exp_total', None):
+            self.lbl_exp_total.text = FinancialEngine.format_money(total)
+        self.exp_list_source = source_entries
+        self.exp_page_offset = 0
+        self.is_loading_more_exp = False
+        if getattr(self, 'rv_expenses', None):
+            self.rv_expenses.loading_lock = False
+            self.rv_expenses.refresh_from_data()
+        self.load_more_expenses(reset=True)
+
+    @mainthread
+    def populate_entity_list(self, entities: list, search_seq: int = 0):
+        if search_seq and search_seq != getattr(self, '_entity_search_seq', 0):
+            return
+        if not getattr(self, 'entity_dialog', None) or not self.entity_dialog.parent:
+            return
         defaults = [e for e in entities if ServerProtocol.is_default_entity_name(e.get('name', ''))]
-        others = sorted([e for e in entities if not ServerProtocol.is_default_entity_name(e.get('name', ''))], key=lambda x: str(x.get('name', '')).lower())
+        others = sorted(
+            [e for e in entities if not ServerProtocol.is_default_entity_name(e.get('name', ''))],
+            key=lambda x: str(x.get('name', '')).lower(),
+        )
         final_list = others if self.current_mode in ('client_payment', 'supplier_payment') else defaults + others
 
+        self._entity_seq = getattr(self, '_entity_seq', 0) + 1
+        self.entity_list_source = final_list
+        self.entity_page_offset = 0
+        self.is_loading_more_entity = False
+        if getattr(self, 'rv_entity', None):
+            self.rv_entity.loading_lock = False
+            self.rv_entity.refresh_from_data()
+        self.load_more_entities(reset=True)
+
+    def load_more_entities(self, reset: bool = False):
+        if getattr(self, 'is_loading_more_entity', False) and not reset:
+            return
+        if reset:
+            self.entity_page_offset = 0
+            self.is_loading_more_entity = False
+            if getattr(self, 'rv_entity', None):
+                self.rv_entity.loading_lock = False
+                self.rv_entity.scroll_y = 1.0
+                self.rv_entity.data = []
+
+        src = getattr(self, 'entity_list_source', [])
+        total_items = len(src)
+        if self.entity_page_offset >= total_items:
+            self.is_loading_more_entity = False
+            if getattr(self, 'rv_entity', None):
+                self.rv_entity.loading_lock = False
+            return
+
+        self.is_loading_more_entity = True
+        start = self.entity_page_offset
+        batch_size = getattr(self, 'batch_size', 50)
+        end = min(start + batch_size, total_items)
+        batch = src[start:end]
         is_client_mode = self.current_mode in ('sale', 'return_sale', 'client_payment', 'invoice_sale', 'proforma', 'stock_out')
+        seq = getattr(self, '_entity_seq', 0)
+        threading.Thread(
+            target=self._process_entity_batch,
+            args=(batch, reset, len(batch), is_client_mode, seq),
+            daemon=True,
+        ).start()
+
+    def _process_entity_batch(self, batch: list, reset: bool, batch_len: int, is_client_mode: bool, seq: int):
         bal_color_hex = '00A844' if is_client_mode else 'D50000'
         rv_data = []
-        for e in final_list:
-            raw_name = e.get('name', '')
-            if ServerProtocol.is_default_entity_name(raw_name):
-                display_name = 'Client' if is_client_mode else 'Fournisseur'
-                balance_markup = '[b][color=1565C0]-- Direct (Comptoir) --[/color][/b]'
-                icon_name, icon_col = 'store', [0.08, 0.42, 0.78, 1]
-                bg_c, icon_bg = [0.95, 0.97, 1, 1], [0.86, 0.92, 1, 1]
-            else:
-                display_name = raw_name
-                bal = FinancialEngine.to_decimal(e.get('balance', 0))
-                cat = ServerProtocol.to_ui_price_category(e.get('price_category', ''))
-                cat_suffix = f'  •  [color=555555]{cat}[/color]' if (is_client_mode and cat != 'Détail') else ''
-                balance_markup = f'Solde : [color={bal_color_hex}][b]{FinancialEngine.format_money(bal)}[/b][/color]{cat_suffix}'
-                icon_name = 'account-check' if bal <= 0 else 'account-alert'
-                icon_col = [0, 0.65, 0.25, 1] if bal <= 0 else [0.85, 0.1, 0.1, 1]
-                bg_c = [1, 1, 1, 1]
-                icon_bg = [0.91, 0.98, 0.93, 1] if bal <= 0 else [1, 0.92, 0.92, 1]
+        for e in batch:
+            try:
+                raw_name = e.get('name', '')
+                if ServerProtocol.is_default_entity_name(raw_name):
+                    display_name = 'Client' if is_client_mode else 'Fournisseur'
+                    balance_markup = '[b][color=1565C0]-- Direct (Comptoir) --[/color][/b]'
+                    icon_name, icon_col = 'store', [0.08, 0.42, 0.78, 1]
+                    bg_c, icon_bg = [0.95, 0.97, 1, 1], [0.86, 0.92, 1, 1]
+                else:
+                    display_name = raw_name
+                    bal = FinancialEngine.to_decimal(e.get('balance', 0))
+                    cat = ServerProtocol.to_ui_price_category(e.get('price_category', ''))
+                    cat_suffix = f'  •  [color=555555]{cat}[/color]' if (is_client_mode and cat != 'Détail') else ''
+                    balance_markup = f'Solde : [color={bal_color_hex}][b]{FinancialEngine.format_money(bal)}[/b][/color]{cat_suffix}'
+                    icon_name = 'account-check' if bal <= 0 else 'account-alert'
+                    icon_col = [0, 0.65, 0.25, 1] if bal <= 0 else [0.85, 0.1, 0.1, 1]
+                    bg_c = [1, 1, 1, 1]
+                    icon_bg = [0.91, 0.98, 0.93, 1] if bal <= 0 else [1, 0.92, 0.92, 1]
 
-            rv_data.append({
-                'raw_name': display_name,
-                'balance_text': balance_markup,
-                'icon': icon_name,
-                'icon_color': icon_col,
-                'bg_color': bg_c,
-                'icon_bg': icon_bg,
-                'raw_data': e,
-            })
-        if hasattr(self, 'rv_entity'):
-            self._preserve_rv_scroll_on_append(self.rv_entity, rv_data, reset=True)
+                rv_data.append({
+                    'raw_name': display_name,
+                    'balance_text': balance_markup,
+                    'icon': icon_name,
+                    'icon_color': icon_col,
+                    'bg_color': bg_c,
+                    'icon_bg': icon_bg,
+                    'raw_data': e,
+                })
+            except Exception:
+                continue
+        self._append_entities_to_rv(rv_data, reset, batch_len, seq)
+
+    @mainthread
+    def _append_entities_to_rv(self, new_data: list, reset: bool, consumed_len: int, seq: int):
+        if seq != getattr(self, '_entity_seq', 0):
+            return
+        if not getattr(self, 'rv_entity', None) or not getattr(self, 'entity_dialog', None) or not self.entity_dialog.parent:
+            self.is_loading_more_entity = False
+            return
+        if reset:
+            self.entity_page_offset = consumed_len
+        else:
+            self.entity_page_offset += consumed_len
+        self._preserve_rv_scroll_on_append(self.rv_entity, new_data, reset)
+        self.is_loading_more_entity = False
 
     def select_entity_from_rv(self, entity_data: dict):
         raw_name = entity_data.get('name', '')
@@ -11757,6 +12811,11 @@ class StockApp(MDApp):
     def open_entity_manager(self, entity_type: str):
         self.current_entity_type_mgmt = entity_type
         self.current_entity_sort = 'name'
+        if getattr(self, '_entity_search_event', None):
+            self._entity_search_event.cancel()
+            self._entity_search_event = None
+        self._mgmt_search_seq = getattr(self, '_mgmt_search_seq', 0) + 1
+        seq = self._mgmt_search_seq
         if self.is_server_reachable:
             self.fetch_entities(entity_type)
         else:
@@ -11849,7 +12908,7 @@ class StockApp(MDApp):
         self._fit_dialog(self.mgmt_dialog)
         self.mgmt_dialog.open()
         source = self.all_clients if entity_type == 'account' else self.all_suppliers
-        self.populate_entity_manager_list(source)
+        self.populate_entity_manager_list(source, search_seq=seq)
 
     def toggle_entity_sort(self, instance):
         if getattr(self, 'current_entity_sort', 'name') == 'name':
@@ -11868,39 +12927,111 @@ class StockApp(MDApp):
         query = self.entity_search.get_value() if hasattr(self, 'entity_search') else text_arg
         if self._entity_search_event:
             self._entity_search_event.cancel()
-        self._entity_search_event = Clock.schedule_once(lambda dt: threading.Thread(target=self._mgmt_search_worker, args=(query,), daemon=True).start(), 0.25)
+        self._mgmt_search_seq = getattr(self, '_mgmt_search_seq', 0) + 1
+        seq = self._mgmt_search_seq
+        source_copy = list(self.all_clients if self.current_entity_type_mgmt == 'account' else self.all_suppliers)
+        self._entity_search_event = Clock.schedule_once(
+            lambda dt, q=query, s=source_copy, sq=seq: threading.Thread(target=self._mgmt_search_worker, args=(q, s, sq), daemon=True).start(),
+            0.25,
+        )
 
-    def _mgmt_search_worker(self, text: str):
-        source = self.all_clients if self.current_entity_type_mgmt == 'account' else self.all_suppliers
-        if not text:
-            self.populate_entity_manager_list(list(source))
+    def _mgmt_search_worker(self, text: str, source_list=None, search_seq: int = 0):
+        if search_seq and search_seq != getattr(self, '_mgmt_search_seq', 0):
             return
-        txt = text.lower()
+        source = source_list if source_list is not None else list(self.all_clients if self.current_entity_type_mgmt == 'account' else self.all_suppliers)
+        if not text or not str(text).strip():
+            self.populate_entity_manager_list(source, search_seq=search_seq)
+            return
+        txt = str(text).lower().strip()
         filtered = [e for e in source if txt in str(e.get('name', '')).lower() or txt in str(e.get('phone', '')).lower()]
-        self.populate_entity_manager_list(filtered)
+        if search_seq and search_seq != getattr(self, '_mgmt_search_seq', 0):
+            return
+        self.populate_entity_manager_list(filtered, search_seq=search_seq)
 
     @mainthread
-    def populate_entity_manager_list(self, entities: list):
+    def populate_entity_manager_list(self, entities: list, search_seq: int = 0):
+        if search_seq and search_seq != getattr(self, '_mgmt_search_seq', 0):
+            return
+        if not getattr(self, 'mgmt_dialog', None) or not self.mgmt_dialog.parent:
+            return
+        visible_entities = [e for e in entities if not ServerProtocol.is_default_entity_name(e.get('name', ''))]
         if getattr(self, 'current_entity_sort', 'name') == 'balance':
-            sorted_entities = sorted(entities, key=lambda x: FinancialEngine.to_decimal(x.get('balance', 0)), reverse=True)
+            sorted_entities = sorted(visible_entities, key=lambda x: FinancialEngine.to_decimal(x.get('balance', 0)), reverse=True)
         else:
-            sorted_entities = sorted(entities, key=lambda x: str(x.get('name', '')).lower())
+            sorted_entities = sorted(visible_entities, key=lambda x: str(x.get('name', '')).lower())
 
+        self._mgmt_seq = getattr(self, '_mgmt_seq', 0) + 1
+        self.mgmt_list_source = sorted_entities
+        self.mgmt_page_offset = 0
+        self.is_loading_more_mgmt = False
+        if getattr(self, 'rv_mgmt_entity', None):
+            self.rv_mgmt_entity.loading_lock = False
+            self.rv_mgmt_entity.refresh_from_data()
+        self.load_more_mgmt_entities(reset=True)
+
+    def load_more_mgmt_entities(self, reset: bool = False):
+        if getattr(self, 'is_loading_more_mgmt', False) and not reset:
+            return
+        if reset:
+            self.mgmt_page_offset = 0
+            self.is_loading_more_mgmt = False
+            if getattr(self, 'rv_mgmt_entity', None):
+                self.rv_mgmt_entity.loading_lock = False
+                self.rv_mgmt_entity.scroll_y = 1.0
+                self.rv_mgmt_entity.data = []
+
+        src = getattr(self, 'mgmt_list_source', [])
+        total_items = len(src)
+        if self.mgmt_page_offset >= total_items:
+            self.is_loading_more_mgmt = False
+            if getattr(self, 'rv_mgmt_entity', None):
+                self.rv_mgmt_entity.loading_lock = False
+            return
+
+        self.is_loading_more_mgmt = True
+        start = self.mgmt_page_offset
+        batch_size = getattr(self, 'batch_size', 50)
+        end = min(start + batch_size, total_items)
+        batch = src[start:end]
+        seq = getattr(self, '_mgmt_seq', 0)
+        threading.Thread(
+            target=self._process_mgmt_entity_batch,
+            args=(batch, reset, len(batch), seq),
+            daemon=True,
+        ).start()
+
+    def _process_mgmt_entity_batch(self, batch: list, reset: bool, batch_len: int, seq: int):
         rv_data = []
-        for e in sorted_entities:
-            name = e.get('name', '')
-            if ServerProtocol.is_default_entity_name(name):
+        for e in batch:
+            try:
+                name = e.get('name', '')
+                if ServerProtocol.is_default_entity_name(name):
+                    continue
+                bal = FinancialEngine.to_decimal(e.get('balance', 0))
+                col_hex = 'D50000' if bal > 0 else '00C853'
+                rv_data.append({
+                    'raw_name': name,
+                    'balance_text': f'Solde : [color={col_hex}][b]{FinancialEngine.format_money(bal)}[/b][/color]',
+                    'bg_color': [1, 1, 1, 1],
+                    'raw_data': e,
+                })
+            except Exception:
                 continue
-            bal = FinancialEngine.to_decimal(e.get('balance', 0))
-            col_hex = 'D50000' if bal > 0 else '00C853'
-            rv_data.append({
-                'raw_name': name,
-                'balance_text': f'Solde : [color={col_hex}][b]{FinancialEngine.format_money(bal)}[/b][/color]',
-                'bg_color': [1, 1, 1, 1],
-                'raw_data': e,
-            })
-        if hasattr(self, 'rv_mgmt_entity'):
-            self._preserve_rv_scroll_on_append(self.rv_mgmt_entity, rv_data, reset=True)
+        self._append_mgmt_entities_to_rv(rv_data, reset, batch_len, seq)
+
+    @mainthread
+    def _append_mgmt_entities_to_rv(self, new_data: list, reset: bool, consumed_len: int, seq: int):
+        if seq != getattr(self, '_mgmt_seq', 0):
+            return
+        if not getattr(self, 'rv_mgmt_entity', None) or not getattr(self, 'mgmt_dialog', None) or not self.mgmt_dialog.parent:
+            self.is_loading_more_mgmt = False
+            return
+        if reset:
+            self.mgmt_page_offset = consumed_len
+        else:
+            self.mgmt_page_offset += consumed_len
+        self._preserve_rv_scroll_on_append(self.rv_mgmt_entity, new_data, reset)
+        self.is_loading_more_mgmt = False
 
     def start_direct_payment_from_manager(self, entity: dict):
         self.selected_entity = entity
@@ -12373,6 +13504,16 @@ class StockApp(MDApp):
             radius=[18, 18, 18, 18],
             buttons=[],
         )
+
+        def _on_simple_pay_dismiss(*_):
+            if getattr(self, '_submitting_simple_payment', False):
+                return
+            self._edit_return_context = None
+            self.editing_transaction_key = None
+            self.current_editing_server_id = None
+            self.current_editing_date = None
+
+        self.simple_pay_dialog.bind(on_dismiss=_on_simple_pay_dismiss)
         self._fit_dialog(self.simple_pay_dialog)
         self.simple_pay_dialog.open()
 
@@ -12424,8 +13565,12 @@ class StockApp(MDApp):
             self.notify('Montant invalide ou hors limites.', 'error')
             return
 
+        edit_ctx = getattr(self, '_edit_return_context', None)
+        self._edit_return_context = None
+        self._submitting_simple_payment = True
         if getattr(self, 'simple_pay_dialog', None):
             self.simple_pay_dialog.dismiss()
+        self._submitting_simple_payment = False
 
         base_type = 'client_pay' if self.current_mode in ('client_payment', 'client_pay') else 'supplier_pay'
         if base_type == 'supplier_pay':
@@ -12468,7 +13613,7 @@ class StockApp(MDApp):
         def _offline_fallback():
             self.save_to_history(data, synced=False)
             self.update_local_entity_balance(data['entity_id'], -float(amt_dec))
-            if getattr(self, 'mgmt_dialog', None):
+            if getattr(self, 'mgmt_dialog', None) and self.mgmt_dialog.parent:
                 self.populate_entity_manager_list(self.all_clients if base_type == 'client_pay' else self.all_suppliers)
             self.notify('Enregistré localement (hors ligne).', 'warning')
             _finish()
@@ -12488,7 +13633,10 @@ class StockApp(MDApp):
                 self.notify('Modifié avec succès' if server_id_to_update else 'Enregistré avec succès', 'success')
                 self.fetch_entities('account' if base_type == 'client_pay' else 'supplier')
                 self.fetch_dashboard_stats()
+                self.fetch_admin_stats()
                 _finish()
+                if edit_ctx:
+                    self._reopen_after_edit(edit_ctx, data.get('server_id') or server_id_to_update, data)
 
             def _on_fail(req, err):
                 is_biz, msg = ApiClient.extract_error_message(req, err)
@@ -12509,9 +13657,9 @@ class StockApp(MDApp):
         else:
             _offline_fallback()
 
-    def open_entity_history_dialog(self, entity: dict):
+    def open_entity_history_dialog(self, entity: dict, initial_start=None, initial_end=None, initial_filter: str = 'ALL', initial_period_key: str = 'auj'):
         self.history_target_entity = entity
-        self.current_eh_filter = 'ALL'
+        self.current_eh_filter = initial_filter or 'ALL'
         content = MDBoxLayout(orientation='vertical', size_hint_y=None, height=min(dp(605), Window.height * 0.82), spacing=dp(10), padding=[0, dp(2), 0, 0])
         filter_card = MDCard(orientation='vertical', size_hint=(1, None), adaptive_height=True, radius=[12], elevation=0, md_bg_color=(0.96, 0.97, 0.99, 1), line_color=(0.88, 0.9, 0.94, 1), line_width=1, padding=dp(8), spacing=dp(8))
 
@@ -12523,6 +13671,9 @@ class StockApp(MDApp):
         self.lbl_eh_filter = MDLabel(text='FILTRER PAR TYPE', halign='center', valign='middle', bold=True, font_size='12.5sp', max_lines=1, shorten=True, theme_text_color='Custom', text_color=(1, 1, 1, 1))
         self.btn_eh_filter.add_widget(self.lbl_eh_filter)
         self.btn_eh_filter.add_widget(MDIcon(icon='chevron-down', theme_text_color='Custom', text_color=(1, 1, 1, 1), font_size='20sp', size_hint_x=None, width=dp(20), pos_hint={'center_y': 0.5}))
+        if self.current_eh_filter != 'ALL':
+            self.btn_eh_filter.md_bg_color = (0, 0.55, 0.8, 1)
+            self.lbl_eh_filter.text = f'FILTRE : {self.current_eh_filter}'
         filter_card.add_widget(self.btn_eh_filter)
 
         self.lbl_eh_period = MDLabel(text='', halign='center', font_style='Caption', bold=True, theme_text_color='Secondary', size_hint_y=None, height=dp(18))
@@ -12544,7 +13695,10 @@ class StockApp(MDApp):
         )
         self._fit_dialog(self.entity_hist_dialog)
         self.entity_hist_dialog.open()
-        self.filter_entity_history_list('auj')
+        if initial_period_key == 'custom' and initial_start:
+            self.filter_entity_history_list('custom', initial_start, initial_end or initial_start)
+        else:
+            self.filter_entity_history_list(initial_period_key or 'auj')
 
     def open_entity_history_date_picker(self, instance):
         dp_dlg = MDDatePicker(mode='range')
@@ -12625,6 +13779,7 @@ class StockApp(MDApp):
         else:
             active_k = 'auj'
 
+        self._eh_period_key = active_k
         if getattr(self, 'eh_period_btns', None):
             self._activate_period_tab(self.eh_period_btns, active_k, cal_lbl)
 
@@ -12643,54 +13798,188 @@ class StockApp(MDApp):
 
     def _process_entity_history_data(self, start_date, end_date):
         if not self.is_server_reachable:
-            self.rv_entity_history.data = [{
-                'type_str': 'Hors Ligne', 'ref_str': '', 'entity_str': 'Historique indisponible hors ligne',
-                'date_str': '', 'amount_text': '', 'icon': 'wifi-off',
-                'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
-                'is_local': False, 'raw_data': None,
-            }]
+            self._eh_seq = getattr(self, '_eh_seq', 0) + 1
+            self.eh_list_source = []
+            self.eh_page_offset = 0
+            self.is_loading_more_eh = False
+            if getattr(self, 'rv_entity_history', None):
+                self.rv_entity_history.loading_lock = False
+                self._preserve_rv_scroll_on_append(
+                    self.rv_entity_history,
+                    [{
+                        'type_str': 'Hors Ligne', 'ref_str': '', 'entity_str': 'Historique indisponible hors ligne',
+                        'date_str': '', 'amount_text': '', 'icon': 'wifi-off',
+                        'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
+                        'is_local': False, 'raw_data': None,
+                    }],
+                    reset=True,
+                )
             return
 
-        def _on_ok(req, result):
-            rv_data = []
-            target_id = str(self.history_target_entity.get('id', '')).strip()
-            target_name = str(self.history_target_entity.get('name', '')).strip().lower()
-            main_prefixes = (DOC_BV, DOC_BA, DOC_FC, DOC_FF, DOC_RC, DOC_RF, DOC_FP, DOC_DP, DOC_BI, DOC_TR, DOC_BE, DOC_BS)
-            eh_filter = getattr(self, 'current_eh_filter', 'ALL')
+        self._eh_seq = getattr(self, '_eh_seq', 0) + 1
+        seq = self._eh_seq
+        self.eh_list_source = []
+        self.eh_page_offset = 0
+        self.is_loading_more_eh = False
+        if getattr(self, 'rv_entity_history', None):
+            self.rv_entity_history.loading_lock = False
 
-            for item in (result or []):
-                if self.is_seller_mode and str(item.get('user', '')).strip() != self.current_user_name:
+        target_entity = dict(getattr(self, 'history_target_entity', {}) or {})
+        eh_filter = getattr(self, 'current_eh_filter', 'ALL')
+        is_seller = bool(self.is_seller_mode)
+        cur_user = str(self.current_user_name or '').strip()
+        is_supplier_mgmt = self.current_entity_type_mgmt == 'supplier'
+
+        def _on_ok(req, result):
+            if seq != getattr(self, '_eh_seq', 0):
+                return
+            threading.Thread(
+                target=self._prepare_entity_history_worker,
+                args=(result or [], target_entity, eh_filter, is_seller, cur_user, is_supplier_mgmt, seq),
+                daemon=True,
+            ).start()
+
+        def _on_fail(req, err):
+            if seq != getattr(self, '_eh_seq', 0):
+                return
+            if getattr(self, 'rv_entity_history', None):
+                self._preserve_rv_scroll_on_append(
+                    self.rv_entity_history,
+                    [{
+                        'type_str': 'Erreur', 'ref_str': '', 'entity_str': 'Erreur de connexion serveur.',
+                        'date_str': '', 'amount_text': '', 'icon': 'wifi-off',
+                        'icon_color': [0.8, 0, 0, 1], 'bg_color': [1, 1, 1, 1],
+                        'is_local': False, 'raw_data': None,
+                    }],
+                    reset=True,
+                )
+
+        UrlRequest(
+            f'{self.api_base}/api/history?start_date={start_date}&end_date={end_date}',
+            on_success=_on_ok,
+            on_failure=_on_fail,
+            on_error=_on_fail,
+        )
+
+    def _prepare_entity_history_worker(self, result: list, target_entity: dict, eh_filter: str, is_seller: bool, cur_user: str, is_supplier_mgmt: bool, seq: int):
+        target_id = str(target_entity.get('id', '')).strip()
+        target_name = str(target_entity.get('name', '')).strip().lower()
+        main_prefixes = (DOC_BV, DOC_BA, DOC_FC, DOC_FF, DOC_RC, DOC_RF, DOC_FP, DOC_DP, DOC_BI, DOC_TR, DOC_BE, DOC_BS)
+        filtered_entries = []
+
+        for item in result:
+            if seq != getattr(self, '_eh_seq', 0):
+                return
+            if is_seller and str(item.get('user', '')).strip() != cur_user:
+                continue
+            item_eid = item.get('entity_id')
+            if item_eid is not None and target_id:
+                if str(item_eid).strip() != target_id:
                     continue
-                item_eid = item.get('entity_id')
-                if item_eid is not None and target_id:
-                    if str(item_eid).strip() != target_id:
+            elif str(item.get('entity', '')).strip().lower() != target_name:
+                continue
+            desc = str(item.get('desc', '')).strip()
+            desc_low = desc.lower()
+            prefix = desc[:2].upper() if len(desc) >= 2 else ''
+            is_main_doc = prefix in main_prefixes
+            is_excess = any(k in desc_low for k in ('excédent', 'excedent', 'فائض'))
+            is_linked_doc_payment = (
+                not is_main_doc
+                and not is_excess
+                and (
+                    'دفعة من' in desc
+                    or 'payment from' in desc_low
+                    or bool(re.search(r'\b(?:BV|BA|FC|FF|RC|RF|FP|DP|BI|TR|BE|BS)[-\s#]*\d+', desc, re.IGNORECASE))
+                )
+            )
+            if is_linked_doc_payment:
+                continue
+
+            if eh_filter != 'ALL':
+                if eh_filter in ('PAY_CLIENT', 'PAY_SUPP'):
+                    if is_main_doc:
                         continue
-                elif str(item.get('entity', '')).strip().lower() != target_name:
+                elif prefix != eh_filter:
                     continue
+
+            filtered_entries.append({
+                '_server_raw': item,
+                '_is_supplier_mgmt': is_supplier_mgmt,
+            })
+
+        if not filtered_entries:
+            filtered_entries.append({
+                '_preformatted': {
+                    'type_str': 'Information', 'ref_str': '', 'entity_str': 'Aucune transaction trouvée.',
+                    'date_str': '', 'amount_text': '', 'icon': 'filter-outline',
+                    'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
+                    'is_local': False, 'raw_data': None,
+                }
+            })
+
+        self._apply_entity_history_source(filtered_entries, seq)
+
+    @mainthread
+    def _apply_entity_history_source(self, source_entries: list, seq: int):
+        if seq != getattr(self, '_eh_seq', 0):
+            return
+        if not getattr(self, 'entity_hist_dialog', None) or not self.entity_hist_dialog.parent:
+            return
+        self.eh_list_source = source_entries
+        self.eh_page_offset = 0
+        self.is_loading_more_eh = False
+        if getattr(self, 'rv_entity_history', None):
+            self.rv_entity_history.loading_lock = False
+            self.rv_entity_history.refresh_from_data()
+        self.load_more_entity_history(reset=True)
+
+    def load_more_entity_history(self, reset: bool = False):
+        if getattr(self, 'is_loading_more_eh', False) and not reset:
+            return
+        if reset:
+            self.eh_page_offset = 0
+            self.is_loading_more_eh = False
+            if getattr(self, 'rv_entity_history', None):
+                self.rv_entity_history.loading_lock = False
+                self.rv_entity_history.scroll_y = 1.0
+                self.rv_entity_history.data = []
+
+        src = getattr(self, 'eh_list_source', [])
+        total_items = len(src)
+        if self.eh_page_offset >= total_items:
+            self.is_loading_more_eh = False
+            if getattr(self, 'rv_entity_history', None):
+                self.rv_entity_history.loading_lock = False
+            return
+
+        self.is_loading_more_eh = True
+        start = self.eh_page_offset
+        batch_size = getattr(self, 'batch_size', 50)
+        end = min(start + batch_size, total_items)
+        batch = src[start:end]
+        seq = getattr(self, '_eh_seq', 0)
+        threading.Thread(
+            target=self._process_entity_history_batch,
+            args=(batch, reset, len(batch), seq),
+            daemon=True,
+        ).start()
+
+    def _process_entity_history_batch(self, batch: list, reset: bool, batch_len: int, seq: int):
+        main_prefixes = (DOC_BV, DOC_BA, DOC_FC, DOC_FF, DOC_RC, DOC_RF, DOC_FP, DOC_DP, DOC_BI, DOC_TR, DOC_BE, DOC_BS)
+        rv_data = []
+        for entry in batch:
+            try:
+                if '_preformatted' in entry:
+                    rv_data.append(entry['_preformatted'])
+                    continue
+                item = entry['_server_raw']
+                is_supplier_mgmt = entry.get('_is_supplier_mgmt', False)
                 desc = str(item.get('desc', '')).strip()
                 desc_low = desc.lower()
                 prefix = desc[:2].upper() if len(desc) >= 2 else ''
                 amount = FinancialEngine.to_decimal(item.get('amount', 0))
                 is_main_doc = prefix in main_prefixes
                 is_excess = any(k in desc_low for k in ('excédent', 'excedent', 'فائض'))
-                is_linked_doc_payment = (
-                    not is_main_doc
-                    and not is_excess
-                    and (
-                        'دفعة من' in desc
-                        or 'payment from' in desc_low
-                        or bool(re.search(r'\b(?:BV|BA|FC|FF|RC|RF|FP|DP|BI|TR|BE|BS)[-\s#]*\d+', desc, re.IGNORECASE))
-                    )
-                )
-                if is_linked_doc_payment:
-                    continue
-
-                if eh_filter != 'ALL':
-                    if eh_filter in ('PAY_CLIENT', 'PAY_SUPP'):
-                        if is_main_doc:
-                            continue
-                    elif prefix != eh_filter:
-                        continue
 
                 vis = DOC_VISUALS.get(prefix, {'icon': 'file-document', 'color': (0.2, 0.2, 0.2, 1), 'bg': (0.98, 0.98, 0.99, 1)})
                 icon, color, bg_c = vis['icon'], vis['color'], vis['bg']
@@ -12700,7 +13989,7 @@ class StockApp(MDApp):
 
                 if not is_main_doc:
                     if amount < 0:
-                        is_supp = (self.current_entity_type_mgmt == 'supplier') or any(k in desc_low for k in ('règlement', 'reglement', 'supplier', 'سداد'))
+                        is_supp = is_supplier_mgmt or any(k in desc_low for k in ('règlement', 'reglement', 'supplier', 'سداد'))
                         icon = 'cash-refund' if is_supp else 'cash-plus'
                         color = (0.88, 0.45, 0, 1) if is_supp else (0.04, 0.62, 0.25, 1)
                         bg_c = (1, 0.95, 0.9, 1) if is_supp else (0.93, 1, 0.94, 1)
@@ -12726,25 +14015,23 @@ class StockApp(MDApp):
                     'raw_data': item,
                     'key': '',
                 })
+            except Exception:
+                continue
+        self._append_entity_history_to_rv(rv_data, reset, batch_len, seq)
 
-            if not rv_data:
-                rv_data.append({
-                    'type_str': 'Information', 'ref_str': '', 'entity_str': 'Aucune transaction trouvée.',
-                    'date_str': '', 'amount_text': '', 'icon': 'filter-outline',
-                    'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
-                    'is_local': False, 'raw_data': None,
-                })
-            self._preserve_rv_scroll_on_append(self.rv_entity_history, rv_data, reset=True)
-
-        def _on_fail(req, err):
-            self.rv_entity_history.data = [{
-                'type_str': 'Erreur', 'ref_str': '', 'entity_str': 'Erreur de connexion serveur.',
-                'date_str': '', 'amount_text': '', 'icon': 'wifi-off',
-                'icon_color': [0.8, 0, 0, 1], 'bg_color': [1, 1, 1, 1],
-                'is_local': False, 'raw_data': None,
-            }]
-
-        UrlRequest(f'{self.api_base}/api/history?start_date={start_date}&end_date={end_date}', on_success=_on_ok, on_failure=_on_fail, on_error=_on_fail)
+    @mainthread
+    def _append_entity_history_to_rv(self, new_data: list, reset: bool, consumed_len: int, seq: int):
+        if seq != getattr(self, '_eh_seq', 0):
+            return
+        if not getattr(self, 'rv_entity_history', None) or not getattr(self, 'entity_hist_dialog', None) or not self.entity_hist_dialog.parent:
+            self.is_loading_more_eh = False
+            return
+        if reset:
+            self.eh_page_offset = consumed_len
+        else:
+            self.eh_page_offset += consumed_len
+        self._preserve_rv_scroll_on_append(self.rv_entity_history, new_data, reset)
+        self.is_loading_more_eh = False
 
     def save_to_history(self, data: dict, synced: bool = False):
         if not synced:
@@ -12766,11 +14053,11 @@ class StockApp(MDApp):
         self.editing_transaction_key = None
         if not synced:
             self._reset_notification_state(0)
-            if getattr(self, 'pending_dialog', None):
+            if getattr(self, 'pending_dialog', None) and self.pending_dialog.parent:
                 self.refresh_history_list()
 
-    def show_pending_dialog(self):
-        self.current_history_filter = 'ALL'
+    def show_pending_dialog(self, initial_start=None, initial_end=None, initial_filter: str = 'ALL', initial_period_key: str = 'auj'):
+        self.current_history_filter = initial_filter or 'ALL'
         content = MDBoxLayout(orientation='vertical', spacing=dp(10), size_hint_y=None, height=min(dp(605), Window.height * 0.82), padding=[0, dp(2), 0, 0])
         filter_card = MDCard(orientation='vertical', size_hint=(1, None), adaptive_height=True, radius=[12], elevation=0, md_bg_color=(0.96, 0.97, 0.99, 1), line_color=(0.88, 0.9, 0.94, 1), line_width=1, padding=dp(8), spacing=dp(8))
 
@@ -12783,6 +14070,15 @@ class StockApp(MDApp):
             self.lbl_hist_filter = MDLabel(text='FILTRER PAR TYPE', halign='center', valign='middle', bold=True, font_size='12.5sp', max_lines=1, shorten=True, theme_text_color='Custom', text_color=(1, 1, 1, 1))
             self.btn_hist_filter.add_widget(self.lbl_hist_filter)
             self.btn_hist_filter.add_widget(MDIcon(icon='chevron-down', theme_text_color='Custom', text_color=(1, 1, 1, 1), font_size='20sp', size_hint_x=None, width=dp(20), pos_hint={'center_y': 0.5}))
+            if self.current_history_filter != 'ALL':
+                filter_labels = {
+                    'VERSEMENT': 'Versement',
+                    'REGLEMENT': 'Règlement',
+                    'CREDIT': 'Crédit / Dette',
+                }
+                disp_lbl = filter_labels.get(self.current_history_filter, self.current_history_filter)
+                self.btn_hist_filter.md_bg_color = (0, 0.55, 0.8, 1)
+                self.lbl_hist_filter.text = f'FILTRE : {disp_lbl}'
             filter_card.add_widget(self.btn_hist_filter)
 
         self.lbl_hist_period = MDLabel(text='', halign='center', font_style='Caption', bold=True, theme_text_color='Secondary', size_hint_y=None, height=dp(18))
@@ -12804,7 +14100,10 @@ class StockApp(MDApp):
         )
         self._fit_dialog(self.pending_dialog)
         self.pending_dialog.open()
-        self.filter_history_list('auj')
+        if initial_period_key == 'custom' and initial_start:
+            self.filter_history_list('custom', initial_start, initial_end or initial_start)
+        else:
+            self.filter_history_list(initial_period_key or 'auj')
 
     def open_history_filter_menu(self, instance):
         filters = [
@@ -12885,6 +14184,7 @@ class StockApp(MDApp):
         else:
             active_k = 'auj'
 
+        self._hist_period_key = active_k
         self._activate_period_tab(self.hist_period_btns, active_k, cal_lbl)
         self.history_view_start = start_d
         self.history_view_end = end_d
@@ -12893,7 +14193,15 @@ class StockApp(MDApp):
         self.refresh_history_list()
 
     def _process_history_data(self, start_date, end_date):
-        self.history_rv_data = []
+        self._history_seq = getattr(self, '_history_seq', 0) + 1
+        seq = self._history_seq
+        self.history_list_source = []
+        self.history_page_offset = 0
+        self.is_loading_more_history = False
+        if getattr(self, 'rv_history', None):
+            self.rv_history.loading_lock = False
+
+        local_rows = []
         local_items = []
         for k in list(self.offline_store.keys()):
             try:
@@ -12986,7 +14294,7 @@ class StockApp(MDApp):
                     amount_text = f'- {FinancialEngine.format_money(abs(amount))}'
 
             ref_prefix = 'Erreur Sync' if sync_err else 'Local'
-            self.history_rv_data.append({
+            local_rows.append({
                 'type_str': full_doc_name,
                 'ref_str': f'{ref_prefix} • {self.current_user_name}',
                 'entity_str': sync_err if sync_err else entity_name,
@@ -13000,39 +14308,65 @@ class StockApp(MDApp):
                 'raw_data': None,
             })
 
-        self._preserve_rv_scroll_on_append(self.rv_history, list(self.history_rv_data), reset=True)
+        self._history_local_rows = list(local_rows)
+
         if self.is_server_reachable:
+            if local_rows:
+                self.history_list_source = [{'_preformatted': r} for r in local_rows]
+                self.load_more_history(reset=True)
+            elif getattr(self, 'rv_history', None):
+                self._preserve_rv_scroll_on_append(
+                    self.rv_history,
+                    [{
+                        'type_str': 'Chargement...', 'ref_str': '', 'entity_str': 'Veuillez patienter',
+                        'date_str': '', 'amount_text': '', 'icon': 'timer-sand',
+                        'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
+                        'is_local': False, 'key': '', 'raw_data': None,
+                    }],
+                    reset=True,
+                )
             UrlRequest(
                 f'{self.api_base}/api/history?start_date={start_date}&end_date={end_date}',
-                on_success=self._on_history_server_loaded,
-                on_failure=self._on_history_fail,
-                on_error=self._on_history_fail,
+                on_success=lambda r, res, s=seq: self._on_history_server_loaded(r, res, seq=s),
+                on_failure=lambda r, e, s=seq: self._on_history_fail(r, e, seq=s),
+                on_error=lambda r, e, s=seq: self._on_history_fail(r, e, seq=s),
             )
         else:
-            if not self.history_rv_data:
-                self.history_rv_data.append({
-                    'type_str': 'Information', 'ref_str': '', 'entity_str': 'Aucune opération trouvée.',
-                    'date_str': '', 'amount_text': '', 'icon': 'information-outline',
-                    'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
-                    'is_local': False, 'key': '', 'raw_data': None,
+            entries = [{'_preformatted': r} for r in local_rows]
+            if not entries:
+                entries.append({
+                    '_preformatted': {
+                        'type_str': 'Information', 'ref_str': '', 'entity_str': 'Aucune opération trouvée.',
+                        'date_str': '', 'amount_text': '', 'icon': 'information-outline',
+                        'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
+                        'is_local': False, 'key': '', 'raw_data': None,
+                    }
                 })
-            self._preserve_rv_scroll_on_append(self.rv_history, list(self.history_rv_data), reset=True)
+            self.history_list_source = entries
+            self.load_more_history(reset=True)
 
-    def _on_history_server_loaded(self, req, result):
-        if not result:
-            if not self.history_rv_data:
-                self.history_rv_data.append({
-                    'type_str': 'Information', 'ref_str': '', 'entity_str': 'Aucune opération trouvée.',
-                    'date_str': '', 'amount_text': '', 'icon': 'information-outline',
-                    'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
-                    'is_local': False, 'key': '', 'raw_data': None,
-                })
-            self._preserve_rv_scroll_on_append(self.rv_history, list(self.history_rv_data), reset=True)
+    def _on_history_server_loaded(self, req, result, seq=None):
+        if seq is not None and seq != getattr(self, '_history_seq', 0):
             return
+        cur_seq = seq if seq is not None else getattr(self, '_history_seq', 0)
+        local_copy = list(getattr(self, '_history_local_rows', []))
+        hist_filter = self.current_history_filter
+        is_seller = bool(self.is_seller_mode)
+        cur_user = str(self.current_user_name or '').strip()
+        threading.Thread(
+            target=self._prepare_history_server_worker,
+            args=(result or [], local_copy, hist_filter, is_seller, cur_user, cur_seq),
+            daemon=True,
+        ).start()
 
+    def _prepare_history_server_worker(self, result: list, local_rows: list, hist_filter: str, is_seller: bool, cur_user: str, seq: int):
         main_prefixes = (DOC_BV, DOC_BA, DOC_RC, DOC_RF, DOC_TR, DOC_FP, DOC_DP, DOC_BI, DOC_FC, DOC_FF, DOC_BE, DOC_BS)
+        entries = [{'_preformatted': r} for r in local_rows]
+
         for item in result:
-            if self.is_seller_mode and str(item.get('user', '')).strip() != self.current_user_name:
+            if seq != getattr(self, '_history_seq', 0):
+                return
+            if is_seller and str(item.get('user', '')).strip() != cur_user:
                 continue
             desc = str(item.get('desc', '')).strip()
             desc_low = desc.lower()
@@ -13050,87 +14384,179 @@ class StockApp(MDApp):
                 continue
 
             is_reg = any(k in desc_low for k in ('règlement', 'reglement', 'سداد', 'supplier'))
-            if self.current_history_filter != 'ALL':
-                if self.current_history_filter == DOC_TR:
+            if hist_filter != 'ALL':
+                if hist_filter == DOC_TR:
                     if not is_transfer and prefix != DOC_TR:
                         continue
-                elif self.current_history_filter == 'VERSEMENT':
+                elif hist_filter == 'VERSEMENT':
                     if is_main_doc or amount >= 0 or is_reg:
                         continue
-                elif self.current_history_filter == 'REGLEMENT':
+                elif hist_filter == 'REGLEMENT':
                     if is_main_doc or amount >= 0 or not is_reg:
                         continue
-                elif self.current_history_filter == 'CREDIT':
+                elif hist_filter == 'CREDIT':
                     if is_main_doc or amount < 0:
                         continue
                 else:
-                    if is_transfer or not is_main_doc or prefix != self.current_history_filter:
+                    if is_transfer or not is_main_doc or prefix != hist_filter:
                         continue
 
-            raw_ent = str(item.get('entity', ''))
-            ent_disp = raw_ent.replace('➔', ' -> ').replace('\uf0e0', ' -> ').replace('\uf0da', ' -> ')
-            if is_transfer:
-                low_ent = raw_ent.lower()
-                if 'dép' in low_ent and 'mag' in low_ent:
-                    ent_disp = 'Dépôt -> Magasin' if low_ent.find('dép') < low_ent.find('mag') else 'Magasin -> Dépôt'
-            elif ServerProtocol.is_default_entity_name(raw_ent):
-                ent_disp = 'COMPTOIR'
+            entries.append({'_server_raw': item})
 
-            full_doc_name = DOC_LABELS_FR.get(prefix, desc)
-            vis = DOC_VISUALS.get(DOC_TR if is_transfer else prefix, {'icon': 'file-document', 'color': (0, 0.5, 0.8, 1), 'bg': (0.98, 0.99, 1, 1)})
-            bg_col, icon_name, icon_color = vis['bg'], vis['icon'], vis['color']
-            amount_text = FinancialEngine.format_money(abs(amount))
-
-            if is_transfer:
-                full_doc_name, amount_text = 'Transfert Stock', 'Stock'
-            elif not is_main_doc:
-                if amount < 0:
-                    full_doc_name = 'Règlement' if is_reg else 'Versement'
-                    icon_name = 'cash-refund' if is_reg else 'cash-plus'
-                    icon_color = (0.88, 0.45, 0, 1) if is_reg else (0.04, 0.62, 0.25, 1)
-                    bg_col = (1, 0.95, 0.9, 1) if is_reg else (0.93, 1, 0.94, 1)
-                    amount_text = f'+ {FinancialEngine.format_money(abs(amount))}'
-                else:
-                    full_doc_name, icon_name, icon_color, bg_col = 'Crédit / Dette', 'notebook-edit', (0.82, 0.12, 0.12, 1), (1, 0.94, 0.94, 1)
-                    amount_text = f'- {FinancialEngine.format_money(abs(amount))}'
-            elif prefix in (DOC_BE, DOC_BS):
-                amount_text = 'Stock'
-            elif prefix == DOC_DP:
-                amount_text = 'Commande'
-
-            t_raw = str(item.get('time', ''))
-            time_str = t_raw.split(' ')[1] if ' ' in t_raw else t_raw
-            self.history_rv_data.append({
-                'type_str': full_doc_name,
-                'ref_str': f"{desc} • {item.get('user', '')}",
-                'entity_str': ent_disp,
-                'date_str': time_str,
-                'amount_text': amount_text,
-                'icon': icon_name,
-                'icon_color': icon_color,
-                'bg_color': bg_col,
-                'is_local': False,
-                'key': '',
-                'raw_data': item,
+        if not entries:
+            entries.append({
+                '_preformatted': {
+                    'type_str': 'Information', 'ref_str': '', 'entity_str': 'Aucune opération trouvée.',
+                    'date_str': '', 'amount_text': '', 'icon': 'information-outline',
+                    'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
+                    'is_local': False, 'key': '', 'raw_data': None,
+                }
             })
 
-        if not self.history_rv_data:
-            self.history_rv_data.append({
-                'type_str': 'Information', 'ref_str': '', 'entity_str': 'Aucune opération trouvée.',
-                'date_str': '', 'amount_text': '', 'icon': 'information-outline',
-                'icon_color': [0.5, 0.5, 0.5, 1], 'bg_color': [1, 1, 1, 1],
+        self._apply_history_source(entries, seq)
+
+    @mainthread
+    def _apply_history_source(self, source_entries: list, seq: int):
+        if seq != getattr(self, '_history_seq', 0):
+            return
+        if not getattr(self, 'pending_dialog', None) or not self.pending_dialog.parent:
+            return
+        self.history_list_source = source_entries
+        self.history_page_offset = 0
+        self.is_loading_more_history = False
+        if getattr(self, 'rv_history', None):
+            self.rv_history.loading_lock = False
+            self.rv_history.refresh_from_data()
+        self.load_more_history(reset=True)
+
+    def load_more_history(self, reset: bool = False):
+        if getattr(self, 'is_loading_more_history', False) and not reset:
+            return
+        if reset:
+            self.history_page_offset = 0
+            self.is_loading_more_history = False
+            if getattr(self, 'rv_history', None):
+                self.rv_history.loading_lock = False
+                self.rv_history.scroll_y = 1.0
+                self.rv_history.data = []
+
+        src = getattr(self, 'history_list_source', [])
+        total_items = len(src)
+        if self.history_page_offset >= total_items:
+            self.is_loading_more_history = False
+            if getattr(self, 'rv_history', None):
+                self.rv_history.loading_lock = False
+            return
+
+        self.is_loading_more_history = True
+        start = self.history_page_offset
+        batch_size = getattr(self, 'batch_size', 50)
+        end = min(start + batch_size, total_items)
+        batch = src[start:end]
+        seq = getattr(self, '_history_seq', 0)
+        threading.Thread(
+            target=self._process_history_batch,
+            args=(batch, reset, len(batch), seq),
+            daemon=True,
+        ).start()
+
+    def _process_history_batch(self, batch: list, reset: bool, batch_len: int, seq: int):
+        main_prefixes = (DOC_BV, DOC_BA, DOC_RC, DOC_RF, DOC_TR, DOC_FP, DOC_DP, DOC_BI, DOC_FC, DOC_FF, DOC_BE, DOC_BS)
+        rv_data = []
+        for entry in batch:
+            try:
+                if '_preformatted' in entry:
+                    rv_data.append(entry['_preformatted'])
+                    continue
+                item = entry['_server_raw']
+                desc = str(item.get('desc', '')).strip()
+                desc_low = desc.lower()
+                prefix = desc[:2].upper() if len(desc) >= 2 else ''
+                is_transfer = item.get('is_transfer', False)
+                amount = FinancialEngine.to_decimal(item.get('amount', 0))
+                is_main_doc = prefix in main_prefixes or is_transfer
+                is_reg = any(k in desc_low for k in ('règlement', 'reglement', 'سداد', 'supplier'))
+
+                raw_ent = str(item.get('entity', ''))
+                ent_disp = raw_ent.replace('➔', ' -> ').replace('\uf0e0', ' -> ').replace('\uf0da', ' -> ')
+                if is_transfer:
+                    low_ent = raw_ent.lower()
+                    if 'dép' in low_ent and 'mag' in low_ent:
+                        ent_disp = 'Dépôt -> Magasin' if low_ent.find('dép') < low_ent.find('mag') else 'Magasin -> Dépôt'
+                elif ServerProtocol.is_default_entity_name(raw_ent):
+                    ent_disp = 'COMPTOIR'
+
+                full_doc_name = DOC_LABELS_FR.get(prefix, desc)
+                vis = DOC_VISUALS.get(DOC_TR if is_transfer else prefix, {'icon': 'file-document', 'color': (0, 0.5, 0.8, 1), 'bg': (0.98, 0.99, 1, 1)})
+                bg_col, icon_name, icon_color = vis['bg'], vis['icon'], vis['color']
+                amount_text = FinancialEngine.format_money(abs(amount))
+
+                if is_transfer:
+                    full_doc_name, amount_text = 'Transfert Stock', 'Stock'
+                elif not is_main_doc:
+                    if amount < 0:
+                        full_doc_name = 'Règlement' if is_reg else 'Versement'
+                        icon_name = 'cash-refund' if is_reg else 'cash-plus'
+                        icon_color = (0.88, 0.45, 0, 1) if is_reg else (0.04, 0.62, 0.25, 1)
+                        bg_col = (1, 0.95, 0.9, 1) if is_reg else (0.93, 1, 0.94, 1)
+                        amount_text = f'+ {FinancialEngine.format_money(abs(amount))}'
+                    else:
+                        full_doc_name, icon_name, icon_color, bg_col = 'Crédit / Dette', 'notebook-edit', (0.82, 0.12, 0.12, 1), (1, 0.94, 0.94, 1)
+                        amount_text = f'- {FinancialEngine.format_money(abs(amount))}'
+                elif prefix in (DOC_BE, DOC_BS):
+                    amount_text = 'Stock'
+                elif prefix == DOC_DP:
+                    amount_text = 'Commande'
+
+                t_raw = str(item.get('time', ''))
+                time_str = t_raw.split(' ')[1] if ' ' in t_raw else t_raw
+                rv_data.append({
+                    'type_str': full_doc_name,
+                    'ref_str': f"{desc} • {item.get('user', '')}",
+                    'entity_str': ent_disp,
+                    'date_str': time_str,
+                    'amount_text': amount_text,
+                    'icon': icon_name,
+                    'icon_color': icon_color,
+                    'bg_color': bg_col,
+                    'is_local': False,
+                    'key': '',
+                    'raw_data': item,
+                })
+            except Exception:
+                continue
+        self._append_history_to_rv(rv_data, reset, batch_len, seq)
+
+    @mainthread
+    def _append_history_to_rv(self, new_data: list, reset: bool, consumed_len: int, seq: int):
+        if seq != getattr(self, '_history_seq', 0):
+            return
+        if not getattr(self, 'rv_history', None) or not getattr(self, 'pending_dialog', None) or not self.pending_dialog.parent:
+            self.is_loading_more_history = False
+            return
+        if reset:
+            self.history_page_offset = consumed_len
+        else:
+            self.history_page_offset += consumed_len
+        self._preserve_rv_scroll_on_append(self.rv_history, new_data, reset)
+        self.is_loading_more_history = False
+
+    def _on_history_fail(self, req, err, seq=None):
+        if seq is not None and seq != getattr(self, '_history_seq', 0):
+            return
+        entries = [{'_preformatted': r} for r in getattr(self, '_history_local_rows', [])]
+        entries.append({
+            '_preformatted': {
+                'type_str': 'Erreur', 'ref_str': str(err), 'entity_str': 'Erreur de chargement serveur.',
+                'date_str': '', 'amount_text': '', 'icon': 'alert-circle',
+                'icon_color': [0.8, 0, 0, 1], 'bg_color': [1, 1, 1, 1],
                 'is_local': False, 'key': '', 'raw_data': None,
-            })
-        self._preserve_rv_scroll_on_append(self.rv_history, list(self.history_rv_data), reset=True)
-
-    def _on_history_fail(self, req, err):
-        self.history_rv_data.append({
-            'type_str': 'Erreur', 'ref_str': str(err), 'entity_str': 'Erreur de chargement serveur.',
-            'date_str': '', 'amount_text': '', 'icon': 'alert-circle',
-            'icon_color': [0.8, 0, 0, 1], 'bg_color': [1, 1, 1, 1],
-            'is_local': False, 'key': '', 'raw_data': None,
+            }
         })
-        self._preserve_rv_scroll_on_append(self.rv_history, list(self.history_rv_data), reset=True)
+        self.history_list_source = entries
+        self.history_page_offset = 0
+        self.is_loading_more_history = False
+        self.load_more_history(reset=True)
 
     def handle_pending_item(self, key: str):
         if not self.offline_store.exists(key):
@@ -13140,16 +14566,14 @@ class StockApp(MDApp):
         doc_type = data.get('doc_type', DOC_BV)
         sync_err = item_data.get('sync_error', '')
 
-        if self.pending_dialog:
-            self.pending_dialog.dismiss()
-
         def _delete_local():
             if self.srv_dialog:
                 self.srv_dialog.dismiss()
             self.offline_store.delete(key)
             self._reset_notification_state(0)
             self.notify('Opération locale supprimée.', 'info')
-            self.show_pending_dialog()
+            if getattr(self, 'pending_dialog', None) and self.pending_dialog.parent:
+                self.refresh_history_list()
 
         def _confirm_del(x):
             self.confirm_del_dialog = self._ui_confirm_dialog(
@@ -13226,8 +14650,6 @@ class StockApp(MDApp):
         self.srv_dialog.open()
 
     def handle_server_history_item(self, item_data: dict):
-        if self.pending_dialog:
-            self.pending_dialog.dismiss()
         self.notify('Chargement des détails...', 'info')
         is_tr_str = 'true' if item_data.get('is_transfer') else 'false'
         url = f"{self.api_base}/api/get_transaction_details?id={item_data['id']}&is_transfer={is_tr_str}"
@@ -14088,13 +15510,15 @@ class StockApp(MDApp):
             self.notify('Supprimé avec succès', 'success')
             self.fetch_dashboard_stats()
             self.fetch_admin_stats()
-            if getattr(self, 'pending_dialog', None):
+            if getattr(self, 'pending_dialog', None) and self.pending_dialog.parent:
                 self.refresh_history_list()
-            if getattr(self, 'split_hist_dialog', None):
+            if getattr(self, 'split_hist_dialog', None) and self.split_hist_dialog.parent:
                 self._trigger_split_fetch()
-            if getattr(self, 'entity_hist_dialog', None) and getattr(self, 'history_target_entity', None):
-                self.filter_entity_history_list('auj')
-            if getattr(self, 'mgmt_dialog', None):
+            if getattr(self, 'entity_hist_dialog', None) and self.entity_hist_dialog.parent and getattr(self, 'history_target_entity', None):
+                s_d = getattr(self, '_eh_start_d', datetime.now().date())
+                e_d = getattr(self, '_eh_end_d', datetime.now().date())
+                self._process_entity_history_data(s_d, e_d)
+            if getattr(self, 'mgmt_dialog', None) and self.mgmt_dialog.parent:
                 self.fetch_entities(self.current_entity_type_mgmt)
 
         def _on_fail(req, err):
@@ -14114,14 +15538,6 @@ class StockApp(MDApp):
         if not self.is_server_reachable or self.is_offline_mode:
             self.notify('Modification impossible en mode hors ligne.', 'error')
             return
-
-        for d_attr in ('srv_dialog', 'entity_hist_dialog', 'mgmt_dialog', 'pending_dialog', 'split_hist_dialog'):
-            dlg = getattr(self, d_attr, None)
-            if dlg:
-                try:
-                    dlg.dismiss()
-                except Exception:
-                    pass
 
         if not self.all_clients and self.cache_store.exists('clients'):
             self.all_clients = self.cache_store.get('clients').get('data', [])
@@ -14151,7 +15567,36 @@ class StockApp(MDApp):
 
         amount = float(header_data.get('amount', 0))
         full_desc = str(header_data.get('desc', '')).lower()
-        if not mode or not items:
+        is_simple = not mode or not items
+
+        self._edit_return_context = {
+            'from_simple': is_simple,
+            'header_data': dict(header_data),
+            'reopen_pending': bool(getattr(self, 'pending_dialog', None) and self.pending_dialog.parent),
+            'pending_state': {
+                'start': getattr(self, 'history_view_start', None),
+                'end': getattr(self, 'history_view_end', None),
+                'filter': getattr(self, 'current_history_filter', 'ALL'),
+                'period_key': getattr(self, '_hist_period_key', 'auj'),
+            },
+            'reopen_entity_hist': bool(getattr(self, 'entity_hist_dialog', None) and self.entity_hist_dialog.parent),
+            'entity_hist_target': dict(getattr(self, 'history_target_entity', {}) or {}),
+            'entity_hist_state': {
+                'start': getattr(self, '_eh_start_d', None),
+                'end': getattr(self, '_eh_end_d', None),
+                'filter': getattr(self, 'current_eh_filter', 'ALL'),
+                'period_key': getattr(self, '_eh_period_key', 'auj'),
+            },
+            'reopen_mgmt': bool(getattr(self, 'mgmt_dialog', None) and self.mgmt_dialog.parent),
+            'mgmt_type': self.current_entity_type_mgmt,
+        }
+
+        if is_simple:
+            if getattr(self, 'srv_dialog', None):
+                try:
+                    self.srv_dialog.dismiss()
+                except Exception:
+                    pass
             is_supp_op = any(k in full_desc for k in ('règlement', 'reglement', 'سداد', 'fournisseur'))
             if found_entity and any(s['id'] == found_entity['id'] for s in self.all_suppliers):
                 is_supp_op = True
@@ -14161,6 +15606,14 @@ class StockApp(MDApp):
             self.selected_entity = found_entity or {'id': search_id, 'name': search_name or 'Tiers'}
             self.show_simple_payment_dialog(amount=-amount)
             return
+
+        for d_attr in ('srv_dialog', 'entity_hist_dialog', 'mgmt_dialog', 'pending_dialog', 'split_hist_dialog'):
+            dlg = getattr(self, d_attr, None)
+            if dlg:
+                try:
+                    dlg.dismiss()
+                except Exception:
+                    pass
 
         self.open_mode(mode, skip_dialog=True)
         if prefix == DOC_BI:
@@ -14203,6 +15656,130 @@ class StockApp(MDApp):
         self.update_cart_button()
         self.notify('Modification : données chargées', 'success')
         self.open_cart_screen()
+
+    def _reopen_after_edit(self, edit_ctx: dict, server_id, fallback_data: dict = None):
+        if not edit_ctx:
+            return
+        if edit_ctx.get('from_simple'):
+            if getattr(self, 'pending_dialog', None) and self.pending_dialog.parent:
+                self.refresh_history_list()
+            if getattr(self, 'entity_hist_dialog', None) and self.entity_hist_dialog.parent and getattr(self, 'history_target_entity', None):
+                s_d = getattr(self, '_eh_start_d', datetime.now().date())
+                e_d = getattr(self, '_eh_end_d', datetime.now().date())
+                self._process_entity_history_data(s_d, e_d)
+            if getattr(self, 'mgmt_dialog', None) and self.mgmt_dialog.parent:
+                self.fetch_entities(self.current_entity_type_mgmt)
+        else:
+            if edit_ctx.get('reopen_mgmt'):
+                self.open_entity_manager(edit_ctx.get('mgmt_type', 'account'))
+            if edit_ctx.get('reopen_entity_hist') and edit_ctx.get('entity_hist_target'):
+                eh_st = edit_ctx.get('entity_hist_state') or {}
+                self.open_entity_history_dialog(
+                    edit_ctx['entity_hist_target'],
+                    initial_start=eh_st.get('start'),
+                    initial_end=eh_st.get('end'),
+                    initial_filter=eh_st.get('filter', 'ALL'),
+                    initial_period_key=eh_st.get('period_key', 'auj'),
+                )
+            elif edit_ctx.get('reopen_pending'):
+                p_st = edit_ctx.get('pending_state') or {}
+                self.show_pending_dialog(
+                    initial_start=p_st.get('start'),
+                    initial_end=p_st.get('end'),
+                    initial_filter=p_st.get('filter', 'ALL'),
+                    initial_period_key=p_st.get('period_key', 'auj'),
+                )
+
+        orig_header = dict(edit_ctx.get('header_data') or {})
+        target_id = server_id or orig_header.get('id')
+        if not target_id:
+            return
+
+        fb = dict(fallback_data or {})
+        is_tr = bool(orig_header.get('is_transfer', False) or fb.get('doc_type') == DOC_TR)
+        ts_raw = str(fb.get('timestamp') or orig_header.get('time') or datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+        date_part = ts_raw.split(' ')[0]
+
+        def _build_fallback_header() -> dict:
+            fh = dict(orig_header)
+            fh['id'] = target_id
+            if edit_ctx.get('from_simple'):
+                amt_v = FinancialEngine.to_decimal(fb.get('amount', 0))
+                fh['amount'] = -float(amt_v)
+                c_lbl = str(fb.get('custom_label', '')).strip()
+                u_nm = str(fb.get('user_name') or self.current_user_name)
+                n_val = str(fb.get('note', '')).strip()
+                if n_val and n_val != u_nm:
+                    fh['desc'] = n_val
+                elif c_lbl:
+                    fh['desc'] = f'{c_lbl} ({u_nm})'
+            else:
+                p_info = fb.get('payment_info') or {}
+                if 'total' in p_info:
+                    fh['amount'] = float(p_info.get('total', fh.get('amount', 0)))
+                if 'amount' in p_info:
+                    fh['paid_amount'] = float(p_info.get('amount', fh.get('paid_amount', 0)))
+                if 'method' in p_info:
+                    fh['payment_method'] = p_info.get('method', '')
+            return fh
+
+        base_api = self.api_base
+        hdrs = ApiClient.build_headers()
+
+        def _worker():
+            fresh_header = None
+            det_res = None
+            try:
+                r_hist = requests.get(
+                    f'{base_api}/api/history?start_date={date_part}&end_date={date_part}',
+                    headers=hdrs,
+                    timeout=10,
+                    verify=False,
+                )
+                if r_hist.status_code == 200:
+                    hist_list = r_hist.json()
+                    if isinstance(hist_list, list):
+                        for it in hist_list:
+                            if str(it.get('id')) == str(target_id) and bool(it.get('is_transfer', False)) == is_tr:
+                                fresh_header = it
+                                break
+            except Exception:
+                pass
+
+            if fresh_header is None:
+                fresh_header = _build_fallback_header()
+
+            is_tr_str = 'true' if is_tr else 'false'
+            try:
+                r_det = requests.get(
+                    f'{base_api}/api/get_transaction_details?id={target_id}&is_transfer={is_tr_str}',
+                    headers=hdrs,
+                    timeout=10,
+                    verify=False,
+                )
+                if r_det.status_code == 200:
+                    j = r_det.json()
+                    if isinstance(j, dict) and j.get('status') != 'error':
+                        det_res = j
+            except Exception:
+                pass
+
+            if det_res is None:
+                det_res = {
+                    'items': list(fb.get('items') or []),
+                    'paid_amount': fresh_header.get('paid_amount', 0),
+                    'payment_method': fresh_header.get('payment_method', ''),
+                    'final_total': fresh_header.get('amount', 0),
+                    'stamp_duty': (fb.get('payment_info') or {}).get('timbre', 0),
+                }
+
+            for k in ('purchase_location', 'location', 'source_location', 'payment_method', 'paid_amount'):
+                if k in det_res and det_res.get(k) is not None:
+                    fresh_header[k] = det_res[k]
+
+            Clock.schedule_once(lambda dt: self.show_server_transaction_details(fresh_header, det_res), 0)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def open_remote_transfer_selector(self, mode_transfert='remote_transfer_out', instance=None):
         if not self.is_server_reachable:
@@ -14358,7 +15935,7 @@ class StockApp(MDApp):
 
     @mainthread
     def _update_remote_server_ui(self, index: int, is_online: bool, working_url: str):
-        if not getattr(self, 'remote_transfer_dialog', None):
+        if not getattr(self, 'remote_transfer_dialog', None) or not self.remote_transfer_dialog.parent:
             return
         icon = self.ping_icons.get(index)
         lbl = self.remote_servers_status_labels.get(index)
@@ -14392,6 +15969,7 @@ class StockApp(MDApp):
         self.current_mode = mode_transfert
         self.cart = []
         self.selected_entity = {'id': None, 'name': target_server.get('name', 'Magasin Distant')}
+        self.selected_location = LOC_STORE
         self.is_remote_live_data = False
 
         t_name = target_server.get('name', '')
@@ -14425,16 +16003,37 @@ class StockApp(MDApp):
         Clock.schedule_once(_switch, 0.2)
 
     def _fetch_remote_products_for_transfer(self, mode_transfert: str):
+        import concurrent.futures
+
+        self._remote_fetch_seq = getattr(self, '_remote_fetch_seq', 0) + 1
+        seq = self._remote_fetch_seq
+
         remote_cache = load_safe_store(self.user_data_dir, 'remote_stores_cache.json')
         target_name = self.target_remote_server.get('name', 'Inconnu')
         cache_key = f"store_{target_name.replace(' ', '_')}"
         base_url = self.target_remote_url.split('/api/')[0]
-        headers = ApiClient.build_headers(pin=self.target_remote_server.get('pin', ''))
+        remote_headers = ApiClient.build_headers(pin=self.target_remote_server.get('pin', ''))
+        local_base_url = self.api_base
+        local_headers = ApiClient.build_headers()
+        encoded_user = urllib.parse.quote(self.current_user_name)
+        encoded_mode = urllib.parse.quote(str(mode_transfert or ''))
 
-        def _process_prods(target_prods: list, is_from_cache: bool = False):
-            target_bc_map = {str(p.get('barcode', '')).strip(): p for p in target_prods if str(p.get('barcode', '')).strip()}
+        cached_local = []
+        if self.all_products_truck:
+            cached_local = list(self.all_products_truck)
+        elif self.cache_store and self.cache_store.exists('products'):
+            cached_local = self._unwrap_product_list(self.cache_store.get('products').get('data', []))
+        else:
+            cached_local = list(self.all_products_raw or [])
+
+        def _match_catalogs(local_prods: list, target_prods: list):
+            target_bc_map = {
+                str(p.get('barcode', '')).strip(): p
+                for p in (target_prods or [])
+                if str(p.get('barcode', '')).strip()
+            }
             filtered_out, filtered_in = [], []
-            for lp in self.all_products_raw:
+            for lp in local_prods or []:
                 bc = str(lp.get('barcode', '')).strip()
                 if bc and bc in target_bc_map:
                     rp = target_bc_map[bc]
@@ -14448,58 +16047,101 @@ class StockApp(MDApp):
                     m_in['stock_store'] = rp.get('stock_store', rp.get('stock', 0))
                     m_in['stock_warehouse'] = rp.get('stock_warehouse', 0)
                     filtered_in.append(m_in)
+            return filtered_out, filtered_in
+
+        @mainthread
+        def _apply_to_ui(filtered_out, filtered_in, is_from_cache: bool, fresh_local=None, fresh_remote=None):
+            if seq != getattr(self, '_remote_fetch_seq', 0) or self.current_mode != mode_transfert:
+                return
+            if fresh_local:
+                self.all_products_truck = list(fresh_local)
+                self.all_products_raw = list(fresh_local)
+                if self.cache_store:
+                    self.cache_store.put('products', data=list(fresh_local))
+            if fresh_remote:
+                remote_cache.put(cache_key, products=list(fresh_remote), timestamp=time.time())
 
             self.remote_filtered_products_out = filtered_out
             self.remote_filtered_products_in = filtered_in
             final_list = filtered_in if mode_transfert in ('remote_transfer_in', 'remote_return_client') else filtered_out
 
-            @mainthread
-            def _update_ui():
-                if not final_list and not is_from_cache:
-                    self.notify('Aucun produit commun avec Code-Barres trouvé.', 'error')
-                elif is_from_cache:
-                    self.notify(f'{len(final_list)} produits compatibles (cache).', 'warning')
-                else:
-                    self.is_remote_live_data = True
-                    self.notify(f'{len(final_list)} produits synchronisés.', 'success')
-                self.prepare_products_for_rv(final_list)
+            if not final_list and not is_from_cache:
+                self.notify('Aucun produit commun avec Code-Barres trouvé.', 'error')
+            elif is_from_cache:
+                self.notify(f'{len(final_list)} produits compatibles (cache).', 'warning')
+            else:
+                self.is_remote_live_data = True
+                self.notify(f'{len(final_list)} produits synchronisés.', 'success')
+            self.prepare_products_for_rv(final_list)
 
-            _update_ui()
-
+        cached_remote_used = False
         if remote_cache.exists(cache_key):
             cached_prods = remote_cache.get(cache_key).get('products', [])
-            if cached_prods:
-                threading.Thread(target=_process_prods, args=(cached_prods, True), daemon=True).start()
+            if cached_prods and cached_local:
+                cached_remote_used = True
+                c_out, c_in = _match_catalogs(cached_local, cached_prods)
+                _apply_to_ui(c_out, c_in, is_from_cache=True)
 
-        def _worker():
-            target_prods = []
+        def _fetch_all_pages(url_prefix: str, hdrs: dict, extra_query: str = '') -> list:
+            items = []
             seen_ids = set()
             offset = 0
             page_limit = 200
+            while seq == getattr(self, '_remote_fetch_seq', 0):
+                url = f'{url_prefix}/api/products?offset={offset}&limit={page_limit}{extra_query}'
+                res = requests.get(url, headers=hdrs, timeout=12, verify=False)
+                if res.status_code != 200:
+                    return [] if offset == 0 else items
+                payload = res.json()
+                total_server = int(payload.get('total', 0) or 0) if isinstance(payload, dict) else 0
+                batch = self._unwrap_product_list(payload)
+                if not batch:
+                    break
+                for p in batch:
+                    pid = str(p.get('id', ''))
+                    if pid not in seen_ids:
+                        seen_ids.add(pid)
+                        items.append(p)
+                offset += len(batch)
+                if len(batch) < page_limit or (total_server > 0 and offset >= total_server):
+                    break
+            return items
+
+        def _worker():
             try:
-                while True:
-                    url = f'{base_url}/api/products?offset={offset}&limit={page_limit}'
-                    res = requests.get(url, headers=headers, timeout=12, verify=False)
-                    if res.status_code != 200:
-                        break
-                    payload = res.json()
-                    total_server = int(payload.get('total', 0) or 0) if isinstance(payload, dict) else 0
-                    batch = self._unwrap_product_list(payload)
-                    if not batch:
-                        break
-                    for p in batch:
-                        pid = str(p.get('id', ''))
-                        if pid not in seen_ids:
-                            seen_ids.add(pid)
-                            target_prods.append(p)
-                    offset += len(batch)
-                    if len(batch) < page_limit or (total_server > 0 and offset >= total_server):
-                        break
-                if target_prods:
-                    remote_cache.put(cache_key, products=target_prods, timestamp=time.time())
-                    _process_prods(target_prods, is_from_cache=False)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+                    fut_loc = ex.submit(_fetch_all_pages, local_base_url, local_headers, f'&username={encoded_user}&mode={encoded_mode}')
+                    fut_rem = ex.submit(_fetch_all_pages, base_url, remote_headers, '')
+                    live_local = fut_loc.result()
+                    live_remote = fut_rem.result()
+
+                if seq != getattr(self, '_remote_fetch_seq', 0):
+                    return
+                effective_local = live_local if live_local else cached_local
+                if live_remote and effective_local:
+                    f_out, f_in = _match_catalogs(effective_local, live_remote)
+                    _apply_to_ui(
+                        f_out,
+                        f_in,
+                        is_from_cache=False,
+                        fresh_local=live_local or None,
+                        fresh_remote=live_remote,
+                    )
+                elif not cached_remote_used:
+                    Clock.schedule_once(
+                        lambda dt: self.notify('Impossible de récupérer les produits du magasin cible.', 'error')
+                        if seq == getattr(self, '_remote_fetch_seq', 0) and self.current_mode == mode_transfert
+                        else None,
+                        0,
+                    )
             except Exception:
-                pass
+                if not cached_remote_used:
+                    Clock.schedule_once(
+                        lambda dt: self.notify('Erreur de synchronisation des catalogues.', 'error')
+                        if seq == getattr(self, '_remote_fetch_seq', 0) and self.current_mode == mode_transfert
+                        else None,
+                        0,
+                    )
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -15053,7 +16695,7 @@ class StockApp(MDApp):
             Clock.schedule_once(lambda dt: _append(rv_data, end_idx), 0)
 
         def _append(new_data, new_offset):
-            if hasattr(self, 'remote_stock_rv') and self.remote_stock_rv:
+            if hasattr(self, 'remote_stock_rv') and self.remote_stock_rv and getattr(self, 'remote_stock_dialog', None) and self.remote_stock_dialog.parent:
                 self.remote_stock_offset = new_offset
                 self._preserve_rv_scroll_on_append(self.remote_stock_rv, new_data, reset=is_reset)
             self.remote_stock_loading_lock = False
@@ -15076,6 +16718,11 @@ class StockApp(MDApp):
         self.local_pin = self.store.get('config').get('server_pin', '') if self.store.exists('config') else ''
         self.remote_name = target_server.get('name', 'Magasin Distant')
         self.remote_pin = target_server.get('pin', '')
+
+        self.split_list_source = []
+        self.split_page_offset = 0
+        self.is_loading_more_split = False
+        self.split_batch_size = 15
 
         class _SplitHistoryRow(RecycleDataViewBehavior, MDBoxLayout):
             def __init__(self, **kwargs):
@@ -15319,6 +16966,22 @@ class StockApp(MDApp):
                         counterpart_item=info.get('counterpart_item'),
                     )
 
+        class _SplitHistoryRV(_SmoothRecycleView):
+            def __init__(self, app_ref, **kwargs):
+                super().__init__(**kwargs)
+                self.app_ref = app_ref
+
+            def on_scroll_y(self, instance, value):
+                if getattr(self, '_restoring_scroll', False):
+                    return
+                if value <= 0.15 and not self.loading_lock and len(self.data) >= 15:
+                    if (
+                        not getattr(self.app_ref, 'is_loading_more_split', False)
+                        and getattr(self.app_ref, 'split_page_offset', 0) < len(getattr(self.app_ref, 'split_list_source', []))
+                    ):
+                        self.loading_lock = True
+                        self.app_ref._load_more_split_history(reset=False)
+
         def _force_refresh_split(*_):
             if hasattr(self, '_split_verify_cache'):
                 self._split_verify_cache.clear()
@@ -15356,7 +17019,7 @@ class StockApp(MDApp):
         )
         content.add_widget(self.lbl_split_status)
 
-        self.rv_split_history = _SmoothRecycleView(size_hint=(1, 1))
+        self.rv_split_history = _SplitHistoryRV(self, size_hint=(1, 1))
         lm = RecycleBoxLayout(
             default_size=(None, dp(115)),
             default_size_hint=(1, None),
@@ -15418,7 +17081,6 @@ class StockApp(MDApp):
 
     def _fetch_split_history(self, start_date_str: str, end_date_str: str):
         import concurrent.futures
-        from requests.adapters import HTTPAdapter
 
         self._split_fetch_gen = getattr(self, '_split_fetch_gen', 0) + 1
         gen = self._split_fetch_gen
@@ -15431,11 +17093,18 @@ class StockApp(MDApp):
         if len(self._split_items_cache) > 600:
             self._split_items_cache.clear()
 
+        self.split_list_source = []
+        self.split_page_offset = 0
+        self.is_loading_more_split = False
+        self.split_batch_size = 15
+
         if getattr(self, 'lbl_split_status', None):
             self.lbl_split_status.text = f'Recherche du {start_date_str} au {end_date_str}...'
             self.lbl_split_status.height = dp(26)
             self.lbl_split_status.opacity = 1
         if getattr(self, 'rv_split_history', None):
+            self.rv_split_history.loading_lock = False
+            self.rv_split_history.scroll_y = 1.0
             self.rv_split_history.data = []
             self.rv_split_history.refresh_from_data()
 
@@ -15450,176 +17119,19 @@ class StockApp(MDApp):
             DOC_RF: ((0.92, 0.85, 1, 1), (0.5, 0, 0.8, 1), 'RET. FOURN'),
         }
 
-        def _pair_cache_key(loc_it: dict, rem_it: dict) -> tuple:
-            return (
-                self.api_base,
-                clean_remote_base,
-                str(loc_it.get('id', '')),
-                str(rem_it.get('id', '')),
-                str(loc_it.get('time', '')),
-                str(rem_it.get('time', '')),
-                str(loc_it.get('amount', '')),
-                str(rem_it.get('amount', '')),
-            )
+        self._split_ctx = {
+            'gen': gen,
+            'local_base': self.api_base,
+            'local_pin': self.local_pin,
+            'clean_remote_base': clean_remote_base,
+            'remote_pin': self.remote_pin,
+            'styles': styles,
+        }
 
-        def _item_cache_key(base: str, it: dict) -> tuple:
-            is_tr = 'true' if it.get('is_transfer') else 'false'
-            return (base, str(it.get('id', '')), is_tr)
-
-        def _compare_items_exact(items_a: list, items_b: list) -> str:
-            if not isinstance(items_a, list) or not isinstance(items_b, list):
-                return 'error'
-            if not items_a or not items_b:
-                return 'mismatch'
-
-            both_all_bc = (
-                all(str(x.get('barcode', '') or '').strip() for x in items_a)
-                and all(str(x.get('barcode', '') or '').strip() for x in items_b)
-            )
-
-            def _build_map(items_list: list) -> dict:
-                acc = {}
-                for it in items_list:
-                    bc = str(it.get('barcode', '') or '').strip()
-                    nm = ' '.join(str(it.get('name', '') or '').strip().lower().split())
-                    key = ('bc', bc) if (both_all_bc and bc) else ('nm', nm)
-                    q = FinancialEngine.to_decimal(it.get('qty', 0))
-                    acc[key] = acc.get(key, Decimal('0')) + q
-                return acc
-
-            map_a = _build_map(items_a)
-            map_b = _build_map(items_b)
-            if set(map_a.keys()) != set(map_b.keys()):
-                return 'mismatch'
-            for k, q_a in map_a.items():
-                if abs(q_a - map_b[k]) > Decimal('0.0001'):
-                    return 'mismatch'
-            return 'match'
-
-        def _start_background_verify(rv_rows: list, pairs_to_verify: list):
-            if not pairs_to_verify:
-                return
-
-            pending_updates = {}
-            updates_lock = threading.Lock()
-            flush_scheduled = {'flag': False}
-
-            def _flush_ui(dt=0):
-                with updates_lock:
-                    flush_scheduled['flag'] = False
-                    batch = dict(pending_updates)
-                    pending_updates.clear()
-                if gen != getattr(self, '_split_fetch_gen', 0):
-                    return
-                if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
-                    return
-                if not getattr(self, 'rv_split_history', None) or not self.rv_split_history.data:
-                    return
-                changed = False
-                for r_idx, state in batch.items():
-                    if 0 <= r_idx < len(self.rv_split_history.data):
-                        row = self.rv_split_history.data[r_idx]
-                        if row.get('left_data') and not row['left_data'].get('is_missing'):
-                            row['left_data']['verify_state'] = state
-                            changed = True
-                        if row.get('right_data') and not row['right_data'].get('is_missing'):
-                            row['right_data']['verify_state'] = state
-                            changed = True
-                if changed:
-                    self.rv_split_history.refresh_from_data()
-
-            def _queue_update(r_idx: int, state: str):
-                with updates_lock:
-                    pending_updates[r_idx] = state
-                    should_sched = not flush_scheduled['flag']
-                    if should_sched:
-                        flush_scheduled['flag'] = True
-                if should_sched:
-                    Clock.schedule_once(_flush_ui, 0.14)
-
-            def _verify_worker():
-                sess = requests.Session()
-                adapter = HTTPAdapter(pool_connections=6, pool_maxsize=6)
-                sess.mount('http://', adapter)
-                sess.mount('https://', adapter)
-                loc_hdrs = ApiClient.build_headers(self.local_pin)
-                rem_hdrs = ApiClient.build_headers(self.remote_pin)
-
-                def _fetch_det(base: str, hdrs: dict, it: dict):
-                    is_tr = 'true' if it.get('is_transfer') else 'false'
-                    u = f"{base}/api/get_transaction_details?id={it['id']}&is_transfer={is_tr}"
-                    for attempt in range(2):
-                        try:
-                            r = sess.get(u, headers=hdrs, timeout=12, verify=False)
-                            if r.status_code == 200:
-                                j = r.json()
-                                if isinstance(j, dict) and j.get('status') != 'error':
-                                    return j.get('items', [])
-                        except Exception:
-                            if attempt == 0:
-                                time.sleep(0.15)
-                    return None
-
-                def _verify_one(task: tuple):
-                    r_idx, loc_it, rem_it, c_key = task
-                    if gen != getattr(self, '_split_fetch_gen', 0):
-                        return
-                    if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
-                        return
-                    items_loc = _fetch_det(self.api_base, loc_hdrs, loc_it)
-                    if gen != getattr(self, '_split_fetch_gen', 0):
-                        return
-                    items_rem = _fetch_det(clean_remote_base, rem_hdrs, rem_it)
-                    if items_loc is None or items_rem is None:
-                        state = 'error'
-                    else:
-                        now_t = time.time()
-                        self._split_items_cache[_item_cache_key(self.api_base, loc_it)] = (items_loc, now_t)
-                        self._split_items_cache[_item_cache_key(clean_remote_base, rem_it)] = (items_rem, now_t)
-                        state = _compare_items_exact(items_loc, items_rem)
-                        self._split_verify_cache[c_key] = (state, now_t)
-                    _queue_update(r_idx, state)
-
-                try:
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-                        futs = [pool.submit(_verify_one, t) for t in pairs_to_verify]
-                        for f in futs:
-                            if gen != getattr(self, '_split_fetch_gen', 0):
-                                break
-                            try:
-                                f.result()
-                            except Exception:
-                                pass
-                    Clock.schedule_once(_flush_ui, 0)
-                finally:
-                    try:
-                        sess.close()
-                    except Exception:
-                        pass
-
-            threading.Thread(target=_verify_worker, daemon=True).start()
-
-        def _render(rv_rows: list, pairs_to_verify: list):
-            if gen != getattr(self, '_split_fetch_gen', 0):
-                return
-            if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
-                return
-            if not rv_rows:
-                if getattr(self, 'lbl_split_status', None):
-                    self.lbl_split_status.text = 'Aucun transfert trouvé.'
-                    self.lbl_split_status.height = dp(34)
-                    self.lbl_split_status.opacity = 1
-                if getattr(self, 'rv_split_history', None):
-                    self._preserve_rv_scroll_on_append(self.rv_split_history, [], reset=True)
-                return
-
-            if getattr(self, 'lbl_split_status', None):
-                self.lbl_split_status.text = ''
-                self.lbl_split_status.height = 0
-                self.lbl_split_status.opacity = 0
-            if getattr(self, 'rv_split_history', None):
-                self._preserve_rv_scroll_on_append(self.rv_split_history, rv_rows, reset=True)
-            _start_background_verify(rv_rows, pairs_to_verify)
+        local_name = self.local_name
+        remote_name = self.remote_name
+        local_pin = self.local_pin
+        remote_pin = self.remote_pin
 
         def _worker():
             def _get_hist(url: str, pin: str):
@@ -15633,8 +17145,8 @@ class StockApp(MDApp):
                 return []
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
-                fut_loc = ex.submit(_get_hist, local_url, self.local_pin)
-                fut_rem = ex.submit(_get_hist, remote_url, self.remote_pin)
+                fut_loc = ex.submit(_get_hist, local_url, local_pin)
+                fut_rem = ex.submit(_get_hist, remote_url, remote_pin)
                 loc_data = fut_loc.result()
                 rem_data = fut_rem.result()
 
@@ -15676,8 +17188,8 @@ class StockApp(MDApp):
                 except Exception:
                     return 0.0
 
-            loc_f = [i for i in loc_data if _belongs(i, self.remote_name)]
-            rem_f = [i for i in rem_data if _belongs(i, self.local_name)]
+            loc_f = [i for i in loc_data if _belongs(i, remote_name)]
+            rem_f = [i for i in rem_data if _belongs(i, local_name)]
             mirror_type = {DOC_BS: DOC_BA, DOC_BA: DOC_BS, DOC_RC: DOC_RF, DOC_RF: DOC_RC}
 
             rem_meta = [
@@ -15764,56 +17276,327 @@ class StockApp(MDApp):
                     pairs.append((None, rm['item']))
 
             pairs.sort(key=lambda p: str((p[0] or p[1]).get('time', '')), reverse=True)
-
-            def _side_dict(item, is_local: bool, fallback_item=None, is_missing_local: bool = False, verify_state=None, counterpart_item=None) -> dict:
-                if not item:
-                    return {
-                        'is_missing': True,
-                        'source_item': fallback_item,
-                        'is_missing_local': is_missing_local,
-                    }
-                dt_code = _doc_code(item)
-                bg_c, txt_c, lbl_doc = styles.get(dt_code, ((1, 1, 1, 1), (0.2, 0.2, 0.2, 1), dt_code))
-                amt = abs(FinancialEngine.to_decimal(item.get('amount', 0)))
-                return {
-                    'is_missing': False,
-                    'item': item,
-                    'counterpart_item': counterpart_item,
-                    'is_local': is_local,
-                    'remote_base': clean_remote_base,
-                    'remote_pin': self.remote_pin,
-                    'bg_color': bg_c,
-                    'txt_color': txt_c,
-                    'lbl_doc': lbl_doc,
-                    'ref': str(item.get('desc', '')).split(' ')[0],
-                    'amt_text': FinancialEngine.format_money(amt),
-                    'time_str': str(item.get('time', ''))[:16],
-                    'verify_state': verify_state,
-                }
-
-            now_ts = time.time()
-            rv_rows = []
-            pairs_to_verify = []
-            for r_idx, (loc_it, rem_it) in enumerate(pairs):
-                v_state = None
-                if loc_it and rem_it:
-                    c_key = _pair_cache_key(loc_it, rem_it)
-                    cached = self._split_verify_cache.get(c_key)
-                    loc_has_items = _item_cache_key(self.api_base, loc_it) in self._split_items_cache
-                    rem_has_items = _item_cache_key(clean_remote_base, rem_it) in self._split_items_cache
-                    if cached and loc_has_items and rem_has_items and (now_ts - cached[1]) < 300.0:
-                        v_state = cached[0]
-                    else:
-                        v_state = 'checking'
-                        pairs_to_verify.append((r_idx, loc_it, rem_it, c_key))
-                rv_rows.append({
-                    'left_data': _side_dict(loc_it, True, fallback_item=rem_it, is_missing_local=True, verify_state=v_state, counterpart_item=rem_it),
-                    'right_data': _side_dict(rem_it, False, fallback_item=loc_it, is_missing_local=False, verify_state=v_state, counterpart_item=loc_it),
-                })
-
-            Clock.schedule_once(lambda dt: _render(rv_rows, pairs_to_verify), 0)
+            Clock.schedule_once(lambda dt: self._apply_split_source(pairs, gen), 0)
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_split_source(self, pairs: list, gen: int):
+        if gen != getattr(self, '_split_fetch_gen', 0):
+            return
+        if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
+            return
+        if not pairs:
+            self.split_list_source = []
+            self.split_page_offset = 0
+            self.is_loading_more_split = False
+            if getattr(self, 'lbl_split_status', None):
+                self.lbl_split_status.text = 'Aucun transfert trouvé.'
+                self.lbl_split_status.height = dp(34)
+                self.lbl_split_status.opacity = 1
+            if getattr(self, 'rv_split_history', None):
+                self._preserve_rv_scroll_on_append(self.rv_split_history, [], reset=True)
+            return
+
+        if getattr(self, 'lbl_split_status', None):
+            self.lbl_split_status.text = ''
+            self.lbl_split_status.height = 0
+            self.lbl_split_status.opacity = 0
+
+        self.split_list_source = pairs
+        self.split_page_offset = 0
+        self.is_loading_more_split = False
+        if getattr(self, 'rv_split_history', None):
+            self.rv_split_history.loading_lock = False
+            self.rv_split_history.refresh_from_data()
+        self._load_more_split_history(reset=True)
+
+    def _load_more_split_history(self, reset: bool = False):
+        if getattr(self, 'is_loading_more_split', False) and not reset:
+            return
+        if reset:
+            self.split_page_offset = 0
+            self.is_loading_more_split = False
+            if getattr(self, 'rv_split_history', None):
+                self.rv_split_history.loading_lock = False
+                self.rv_split_history.scroll_y = 1.0
+                self.rv_split_history.data = []
+
+        src = getattr(self, 'split_list_source', [])
+        total_items = len(src)
+        if self.split_page_offset >= total_items:
+            self.is_loading_more_split = False
+            if getattr(self, 'rv_split_history', None):
+                self.rv_split_history.loading_lock = False
+            return
+
+        ctx = dict(getattr(self, '_split_ctx', None) or {})
+        if ctx.get('gen') != getattr(self, '_split_fetch_gen', 0):
+            self.is_loading_more_split = False
+            if getattr(self, 'rv_split_history', None):
+                self.rv_split_history.loading_lock = False
+            return
+
+        self.is_loading_more_split = True
+        start = self.split_page_offset
+        batch_size = getattr(self, 'split_batch_size', 15)
+        end = min(start + batch_size, total_items)
+        batch = src[start:end]
+        threading.Thread(
+            target=self._process_split_batch,
+            args=(batch, start, end, reset, ctx),
+            daemon=True,
+        ).start()
+
+    def _process_split_batch(self, batch: list, start: int, end: int, reset: bool, ctx: dict):
+        gen = ctx.get('gen', 0)
+        if gen != getattr(self, '_split_fetch_gen', 0):
+            return
+
+        local_base = ctx['local_base']
+        clean_remote_base = ctx['clean_remote_base']
+        remote_pin = ctx['remote_pin']
+        styles = ctx['styles']
+
+        def _doc_code(it: dict) -> str:
+            return str(it.get('desc', '')).strip()[:2].upper()
+
+        def _pair_cache_key(loc_it: dict, rem_it: dict) -> tuple:
+            return (
+                local_base,
+                clean_remote_base,
+                str(loc_it.get('id', '')),
+                str(rem_it.get('id', '')),
+                str(loc_it.get('time', '')),
+                str(rem_it.get('time', '')),
+                str(loc_it.get('amount', '')),
+                str(rem_it.get('amount', '')),
+            )
+
+        def _item_cache_key(base: str, it: dict) -> tuple:
+            is_tr = 'true' if it.get('is_transfer') else 'false'
+            return (base, str(it.get('id', '')), is_tr)
+
+        def _side_dict(item, is_local: bool, fallback_item=None, is_missing_local: bool = False, verify_state=None, counterpart_item=None) -> dict:
+            if not item:
+                return {
+                    'is_missing': True,
+                    'source_item': fallback_item,
+                    'is_missing_local': is_missing_local,
+                }
+            dt_code = _doc_code(item)
+            bg_c, txt_c, lbl_doc = styles.get(dt_code, ((1, 1, 1, 1), (0.2, 0.2, 0.2, 1), dt_code))
+            amt = abs(FinancialEngine.to_decimal(item.get('amount', 0)))
+            return {
+                'is_missing': False,
+                'item': item,
+                'counterpart_item': counterpart_item,
+                'is_local': is_local,
+                'remote_base': clean_remote_base,
+                'remote_pin': remote_pin,
+                'bg_color': bg_c,
+                'txt_color': txt_c,
+                'lbl_doc': lbl_doc,
+                'ref': str(item.get('desc', '')).split(' ')[0],
+                'amt_text': FinancialEngine.format_money(amt),
+                'time_str': str(item.get('time', ''))[:16],
+                'verify_state': verify_state,
+            }
+
+        now_ts = time.time()
+        rv_rows = []
+        pairs_to_verify = []
+        verify_cache = getattr(self, '_split_verify_cache', {})
+        items_cache = getattr(self, '_split_items_cache', {})
+
+        for offset_i, (loc_it, rem_it) in enumerate(batch):
+            r_idx = start + offset_i
+            v_state = None
+            if loc_it and rem_it:
+                c_key = _pair_cache_key(loc_it, rem_it)
+                cached = verify_cache.get(c_key)
+                loc_has_items = _item_cache_key(local_base, loc_it) in items_cache
+                rem_has_items = _item_cache_key(clean_remote_base, rem_it) in items_cache
+                if cached and loc_has_items and rem_has_items and (now_ts - cached[1]) < 300.0:
+                    v_state = cached[0]
+                else:
+                    v_state = 'checking'
+                    pairs_to_verify.append((r_idx, loc_it, rem_it, c_key))
+            rv_rows.append({
+                'left_data': _side_dict(loc_it, True, fallback_item=rem_it, is_missing_local=True, verify_state=v_state, counterpart_item=rem_it),
+                'right_data': _side_dict(rem_it, False, fallback_item=loc_it, is_missing_local=False, verify_state=v_state, counterpart_item=loc_it),
+            })
+
+        self._append_split_to_rv(rv_rows, end, reset, pairs_to_verify, ctx)
+
+    @mainthread
+    def _append_split_to_rv(self, new_data: list, new_offset: int, reset: bool, pairs_to_verify: list, ctx: dict):
+        if ctx.get('gen') != getattr(self, '_split_fetch_gen', 0):
+            return
+        if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
+            self.is_loading_more_split = False
+            return
+        if not getattr(self, 'rv_split_history', None):
+            self.is_loading_more_split = False
+            return
+
+        self.split_page_offset = new_offset
+        self._preserve_rv_scroll_on_append(self.rv_split_history, new_data, reset=reset)
+        self.is_loading_more_split = False
+
+        if pairs_to_verify:
+            self._verify_split_batch(pairs_to_verify, ctx)
+
+    def _verify_split_batch(self, pairs_to_verify: list, ctx: dict):
+        import concurrent.futures
+        from requests.adapters import HTTPAdapter
+
+        if not pairs_to_verify:
+            return
+
+        gen = ctx['gen']
+        local_base = ctx['local_base']
+        local_pin = ctx['local_pin']
+        clean_remote_base = ctx['clean_remote_base']
+        remote_pin = ctx['remote_pin']
+
+        def _item_cache_key(base: str, it: dict) -> tuple:
+            is_tr = 'true' if it.get('is_transfer') else 'false'
+            return (base, str(it.get('id', '')), is_tr)
+
+        def _compare_items_exact(items_a: list, items_b: list) -> str:
+            if not isinstance(items_a, list) or not isinstance(items_b, list):
+                return 'error'
+            if not items_a or not items_b:
+                return 'mismatch'
+
+            both_all_bc = (
+                all(str(x.get('barcode', '') or '').strip() for x in items_a)
+                and all(str(x.get('barcode', '') or '').strip() for x in items_b)
+            )
+
+            def _build_map(items_list: list) -> dict:
+                acc = {}
+                for it in items_list:
+                    bc = str(it.get('barcode', '') or '').strip()
+                    nm = ' '.join(str(it.get('name', '') or '').strip().lower().split())
+                    key = ('bc', bc) if (both_all_bc and bc) else ('nm', nm)
+                    q = FinancialEngine.to_decimal(it.get('qty', 0))
+                    acc[key] = acc.get(key, Decimal('0')) + q
+                return acc
+
+            map_a = _build_map(items_a)
+            map_b = _build_map(items_b)
+            if set(map_a.keys()) != set(map_b.keys()):
+                return 'mismatch'
+            for k, q_a in map_a.items():
+                if abs(q_a - map_b[k]) > Decimal('0.0001'):
+                    return 'mismatch'
+            return 'match'
+
+        pending_updates = {}
+        updates_lock = threading.Lock()
+        flush_scheduled = {'flag': False}
+
+        def _flush_ui(dt=0):
+            if gen != getattr(self, '_split_fetch_gen', 0):
+                return
+            if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
+                return
+            rv = getattr(self, 'rv_split_history', None)
+            if not rv or not rv.data:
+                return
+            if getattr(rv, '_restoring_scroll', False):
+                Clock.schedule_once(_flush_ui, 0.06)
+                return
+
+            with updates_lock:
+                flush_scheduled['flag'] = False
+                batch = dict(pending_updates)
+                pending_updates.clear()
+
+            changed = False
+            for r_idx, state in batch.items():
+                if 0 <= r_idx < len(rv.data):
+                    row = rv.data[r_idx]
+                    if row.get('left_data') and not row['left_data'].get('is_missing'):
+                        row['left_data']['verify_state'] = state
+                        changed = True
+                    if row.get('right_data') and not row['right_data'].get('is_missing'):
+                        row['right_data']['verify_state'] = state
+                        changed = True
+            if changed:
+                rv.refresh_from_data()
+
+        def _queue_update(r_idx: int, state: str):
+            with updates_lock:
+                pending_updates[r_idx] = state
+                should_sched = not flush_scheduled['flag']
+                if should_sched:
+                    flush_scheduled['flag'] = True
+            if should_sched:
+                Clock.schedule_once(_flush_ui, 0.14)
+
+        def _verify_worker():
+            sess = requests.Session()
+            adapter = HTTPAdapter(pool_connections=6, pool_maxsize=6)
+            sess.mount('http://', adapter)
+            sess.mount('https://', adapter)
+            loc_hdrs = ApiClient.build_headers(local_pin)
+            rem_hdrs = ApiClient.build_headers(remote_pin)
+
+            def _fetch_det(base: str, hdrs: dict, it: dict):
+                is_tr = 'true' if it.get('is_transfer') else 'false'
+                u = f"{base}/api/get_transaction_details?id={it['id']}&is_transfer={is_tr}"
+                for attempt in range(2):
+                    try:
+                        r = sess.get(u, headers=hdrs, timeout=12, verify=False)
+                        if r.status_code == 200:
+                            j = r.json()
+                            if isinstance(j, dict) and j.get('status') != 'error':
+                                return j.get('items', [])
+                    except Exception:
+                        if attempt == 0:
+                            time.sleep(0.15)
+                return None
+
+            def _verify_one(task: tuple):
+                r_idx, loc_it, rem_it, c_key = task
+                if gen != getattr(self, '_split_fetch_gen', 0):
+                    return
+                if not getattr(self, 'split_hist_dialog', None) or not self.split_hist_dialog.parent:
+                    return
+                items_loc = _fetch_det(local_base, loc_hdrs, loc_it)
+                if gen != getattr(self, '_split_fetch_gen', 0):
+                    return
+                items_rem = _fetch_det(clean_remote_base, rem_hdrs, rem_it)
+                if items_loc is None or items_rem is None:
+                    state = 'error'
+                else:
+                    now_t = time.time()
+                    self._split_items_cache[_item_cache_key(local_base, loc_it)] = (items_loc, now_t)
+                    self._split_items_cache[_item_cache_key(clean_remote_base, rem_it)] = (items_rem, now_t)
+                    state = _compare_items_exact(items_loc, items_rem)
+                    self._split_verify_cache[c_key] = (state, now_t)
+                _queue_update(r_idx, state)
+
+            try:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                    futs = [pool.submit(_verify_one, t) for t in pairs_to_verify]
+                    for f in futs:
+                        if gen != getattr(self, '_split_fetch_gen', 0):
+                            break
+                        try:
+                            f.result()
+                        except Exception:
+                            pass
+                Clock.schedule_once(_flush_ui, 0)
+            finally:
+                try:
+                    sess.close()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_verify_worker, daemon=True).start()
 
     def fetch_split_item_details(self, item_data: dict, is_local: bool, remote_base_url: str, remote_pin: str, counterpart_item=None):
         import concurrent.futures
@@ -16251,7 +18034,7 @@ class StockApp(MDApp):
 
     @mainthread
     def _update_sync_status_ui(self, index: int, working_url, is_online: bool):
-        if not getattr(self, 'sync_articles_dialog', None):
+        if not getattr(self, 'sync_articles_dialog', None) or not self.sync_articles_dialog.parent:
             return
         self.sync_servers_list[index]['_working_url'] = working_url
         icon_w = self.sync_status_icons.get(index)
@@ -16442,6 +18225,11 @@ class StockApp(MDApp):
         except Exception as exc:
             self._update_sync_ui_progress(100, 'Erreur', str(exc)[:40])
             Clock.schedule_once(lambda dt: self.show_sync_report({}), 1.0)
+        finally:
+            try:
+                session.close()
+            except Exception:
+                pass
 
     @mainthread
     def show_sync_report(self, report_data: dict):
@@ -18230,6 +20018,7 @@ class StockApp(MDApp):
     def go_back(self):
         try:
             Window.release_all_keyboards()
+            self._edit_return_context = None
             self.editing_transaction_key = None
             self.current_editing_server_id = None
             self.editing_payment_amount = None
@@ -18352,27 +20141,38 @@ class StockApp(MDApp):
 
 # ================= 8. RAPPORT D'ERREURS GLOBAL & POINT D'ENTRÉE =========================
 
-def send_error_to_telegram(error_traceback: str, error_type: str = 'Crash Application'):
+def send_error_to_telegram(error_traceback: str, error_type: str = 'Erreur Système'):
     def _worker():
         bot_token = 'GITHUB_SECRET_TELEGRAM_BOT_TOKEN'
         master_admin_id = 'GITHUB_SECRET_TELEGRAM_ADMIN_ID'
-        if 'GITHUB_SECRET' in bot_token:
+        if 'GITHUB_SECRET' in bot_token or 'GITHUB_SECRET' in master_admin_id:
             return
         device_id = 'PC_WINDOWS'
-        if platform == 'android':
+        if platform == 'android' and PythonActivity is not None:
             try:
                 resolver = PythonActivity.mActivity.getContentResolver()
                 secure = autoclass('android.provider.Settings$Secure')
                 device_id = str(secure.getString(resolver, secure.ANDROID_ID))
             except Exception:
                 device_id = 'ANDROID_ERROR'
-        safe_tb = error_traceback[-3500:] if len(error_traceback) > 3500 else error_traceback
+
+        err_type_map = {
+            'Console Exception Hook': 'Exception Non Gérée (Console)',
+            'App Critical Crash': "Arrêt Critique de l'Application",
+            'Crash Application': "Arrêt Critique de l'Application",
+        }
+        error_type_fr = err_type_map.get(str(error_type), str(error_type))
+        time_now = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        safe_tb = str(error_traceback or '').replace('```', "'''")
+        if len(safe_tb) > 3500:
+            safe_tb = '... [TRONQUÉ] ...\n' + safe_tb[-3500:]
         msg = (
-            f'🚨 **CRASH REPORT - MagPro Vendeur** 🚨\n\n'
-            f'📱 **Appareil :** `{device_id}`\n'
-            f'⏰ **Heure :** `{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}`\n'
-            f'📌 **Type :** {error_type}\n\n'
-            f'```python\n{safe_tb}\n```'
+            f"🚨 *RAPPORT D'ERREUR - {APP_NAME}* 🚨\n\n"
+            f"🏷 *Version :* `v{APP_VERSION}`\n"
+            f"📱 *Appareil :* `{device_id}`\n"
+            f"⏰ *Heure :* `{time_now}`\n"
+            f"📌 *Type :* {error_type_fr}\n\n"
+            f"🛠 *Détails :*\n```python\n{safe_tb}\n```"
         )
         try:
             requests.post(
